@@ -210,9 +210,25 @@ html:has([data-simple-mode]) { font-size: 125%; }
 [data-simple-mode] .opacity-80 { opacity: 1; }
 [data-simple-mode] .text-xs { font-size: 0.875rem; line-height: 1.25rem; }
 
+/*
+ * A disabled button (a sleep card's "Fell asleep" while they already are) fades
+ * to near-invisible by default, which reads as broken. Here it stays legible but
+ * is plainly off: no fill, a dashed outline, no raised edge.
+ */
+[data-simple-mode] .btn:is(:disabled, [disabled]),
+[data-simple-mode] .btn:is(:disabled, [disabled]):hover {
+  --btn-fg: color-mix(in oklab, var(--color-base-content) 75%, transparent);
+  --btn-border: color-mix(in oklab, var(--color-base-content) 40%, transparent);
+  background-color: transparent;
+  border-width: 2px;
+  border-style: dashed;
+}
+
 /* The glance cards' type, a step up again: what the card says is the whole screen */
 [data-simple-mode] .glance-label { font-size: 1rem; }
 [data-simple-mode] .glance-value { font-size: 2rem; }
+/* Long values ("2 hours and 5 minutes ago") step down so they wrap to two lines, not three */
+[data-simple-mode] .glance-value-long { font-size: 1.625rem; text-wrap: balance; }
 [data-simple-mode] .glance-sub { font-size: 1.125rem; }
 
 /*

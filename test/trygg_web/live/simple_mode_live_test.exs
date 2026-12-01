@@ -16,7 +16,7 @@ defmodule TryggWeb.SimpleModeLiveTest do
   end
 
   describe "Today in simple mode" do
-    test "shows only the bottle and the diaper, with no tab bar or extras", %{
+    test "shows only the bottle, the diaper and sleep, with no tab bar or extras", %{
       conn: conn,
       child: child
     } do
@@ -24,10 +24,11 @@ defmodule TryggWeb.SimpleModeLiveTest do
 
       assert has_element?(lv, "#glance-feed")
       assert has_element?(lv, "#glance-diaper")
+      assert has_element?(lv, "#glance-sleep")
       assert has_element?(lv, "#entries")
 
       for id <-
-            ~w(#glance-sleep #customize-home #bottom-nav #side-nav #today-devices #home-notices) do
+            ~w(#glance-breastfeeding #customize-home #bottom-nav #side-nav #today-devices #home-notices) do
         refute has_element?(lv, id)
       end
 
@@ -58,18 +59,171 @@ defmodule TryggWeb.SimpleModeLiveTest do
       refute has_element?(lv, "#glance-feed .glance-pill")
     end
 
-    test "even when the child's Today is arranged without them", %{
-      conn: conn,
-      owner: owner,
-      child: child
-    } do
+    test "the bottle and the diaper stay even when the child's Today is arranged without them",
+         %{conn: conn, owner: owner, child: child} do
       {:ok, _} = Families.update_child(owner, child, %{tracked_types: [:sleep]})
 
       {:ok, lv, _html} = live_loaded(conn, ~p"/c/#{child}")
 
       assert has_element?(lv, "#glance-feed")
       assert has_element?(lv, "#glance-diaper")
+      assert has_element?(lv, "#glance-sleep")
+    end
+
+    test "sleep is the first card, ahead of the bottle and the diaper", %{
+      conn: conn,
+      child: child
+    } do
+      {:ok, lv, _html} = live_loaded(conn, ~p"/c/#{child}")
+
+      ids =
+        lv
+        |> element("#glance-cards")
+        |> render()
+        |> LazyHTML.from_fragment()
+        |> LazyHTML.query("#glance-cards > div")
+        |> Enum.map(&(&1 |> LazyHTML.attribute("id") |> List.first()))
+
+      assert ids == ["glance-sleep", "glance-feed", "glance-diaper"]
+    end
+
+    test "times are in words, not abbreviations", %{conn: conn, owner: owner, child: child} do
+      ago = fn minutes -> DateTime.add(DateTime.utc_now(), -minutes * 60, :second) end
+
+      {:ok, _} =
+        Log.create_entry(owner, child, :feeding, %{
+          "started_at" => ago.(125),
+          "data" => %{"amount_ml" => 90}
+        })
+
+      {:ok, _} =
+        Log.create_entry(owner, child, :diaper, %{
+          "started_at" => ago.(1),
+          "data" => %{"kind" => "pee"}
+        })
+
+      {:ok, lv, _html} = live_loaded(conn, ~p"/c/#{child}")
+
+      assert lv |> element("#glance-feed") |> render() =~ "2 hours and 5 minutes ago"
+      assert lv |> element("#glance-diaper") |> render() =~ "1 minute ago"
+
+      {:ok, _} = Log.start_timer(owner, child, :sleep, %{"started_at" => ago.(60)})
+      assert lv |> element("#glance-sleep") |> render() =~ "for 1 hour"
+    end
+
+    test "sleep only shows when the child's Today tracks it", %{
+      conn: conn,
+      owner: owner,
+      child: child
+    } do
+      {:ok, _} = Families.update_child(owner, child, %{tracked_types: [:feeding, :diaper]})
+
+      {:ok, lv, _html} = live_loaded(conn, ~p"/c/#{child}")
+
+      assert has_element?(lv, "#glance-feed")
       refute has_element?(lv, "#glance-sleep")
+    end
+
+    test "the sleep card says awake or asleep, and enables only the button that applies", %{
+      conn: conn,
+      owner: owner,
+      child: child
+    } do
+      {:ok, lv, _html} = live_loaded(conn, ~p"/c/#{child}")
+
+      html = lv |> element("#glance-sleep") |> render()
+      assert html =~ "Awake"
+      refute html =~ "Asleep"
+      assert has_element?(lv, "#glance-sleep [data-tone=base]")
+      assert has_element?(lv, "#glance-sleep #log-sleep:not([disabled])", "Fell asleep")
+      assert has_element?(lv, "#glance-sleep #stop-sleep[disabled]", "Woke up")
+
+      {:ok, _} = Log.start_timer(owner, child, :sleep)
+
+      html = lv |> element("#glance-sleep") |> render()
+      assert html =~ "Asleep"
+      assert html =~ "just now"
+      refute html =~ "Awake"
+      assert has_element?(lv, "#glance-sleep [data-tone=success]")
+      assert has_element?(lv, "#glance-sleep #stop-sleep:not([disabled])", "Woke up")
+      assert has_element?(lv, "#glance-sleep #log-sleep[disabled]", "Fell asleep")
+    end
+
+    test "the sleep card has no clock time, totals, predictions or editing", %{
+      conn: conn,
+      owner: owner,
+      child: child
+    } do
+      long_ago = DateTime.add(DateTime.utc_now(), -90 * 60, :second)
+      {:ok, nap} = Log.start_timer(owner, child, :sleep, %{"started_at" => long_ago})
+
+      {:ok, lv, _html} = live_loaded(conn, ~p"/c/#{child}")
+
+      html = lv |> element("#glance-sleep") |> render()
+      assert html =~ "for 1 hour and 30 minutes"
+      refute html =~ Child.local_clock(child, nap.started_at)
+      refute html =~ "slept today"
+      refute html =~ ~r/Nap|usual|since/
+      refute has_element?(lv, "#glance-sleep .glance-pill")
+      refute has_element?(lv, "#sleep-nudges")
+      refute has_element?(lv, "#glance-sleep [phx-value-kind=sleep_start]")
+      refute has_element?(lv, "#glance-sleep [phx-hook=Timer]")
+
+      {:ok, _} = Log.stop_timer(owner, nap)
+      {:ok, lv, _html} = live_loaded(conn, ~p"/c/#{child}")
+
+      html = lv |> element("#glance-sleep") |> render()
+      assert html =~ "Awake"
+      assert html =~ "just now"
+      refute html =~ "woke at"
+    end
+
+    test "falling asleep and waking up are one tap each, as it happens", %{
+      conn: conn,
+      child: child,
+      scope: scope
+    } do
+      {:ok, lv, _html} = live_loaded(conn, ~p"/c/#{child}")
+
+      lv |> element("#log-sleep") |> render_click()
+      assert_push_event(lv, "log-splash", %{kind: "sleep_start", label: "Fell asleep"})
+
+      assert [%{type: :sleep, ended_at: nil} = nap] = Log.running_timers(scope, child)
+      assert DateTime.diff(DateTime.utc_now(), nap.started_at) < 5
+      assert has_element?(lv, "#stop-sleep:not([disabled])")
+
+      lv |> element("#stop-sleep") |> render_click()
+      assert_push_event(lv, "log-splash", %{kind: "sleep_stop", label: "Woke up"})
+
+      assert Log.running_timers(scope, child) == []
+      assert [%{type: :sleep, ended_at: %DateTime{} = woke}] = Log.recent_entries(scope, child)
+      assert DateTime.diff(DateTime.utc_now(), woke) < 5
+      assert has_element?(lv, "#log-sleep:not([disabled])")
+      refute has_element?(lv, "#sheet, #quick-sheet")
+      refute has_element?(lv, "#take-back")
+    end
+
+    test "waking up when nobody is asleep does nothing", %{conn: conn, child: child, scope: scope} do
+      {:ok, lv, _html} = live_loaded(conn, ~p"/c/#{child}")
+
+      render_click(lv, "stop_sleep", %{})
+
+      assert Log.recent_entries(scope, child) == []
+      refute has_element?(lv, "#simple-error")
+    end
+
+    test "a sleep another caregiver starts or ends shows up live", %{
+      conn: conn,
+      owner: owner,
+      child: child
+    } do
+      {:ok, lv, _html} = live_loaded(conn, ~p"/c/#{child}")
+
+      {:ok, nap} = Log.start_timer(owner, child, :sleep)
+      assert has_element?(lv, "#glance-sleep #stop-sleep:not([disabled])")
+
+      {:ok, _} = Log.stop_timer(owner, nap)
+      assert has_element?(lv, "#glance-sleep #log-sleep:not([disabled])")
     end
 
     test "the menu is down to the person's own pages", %{conn: conn, child: child} do
