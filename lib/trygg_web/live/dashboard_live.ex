@@ -11,9 +11,9 @@ defmodule TryggWeb.DashboardLive do
   alias TryggWeb.{Loading, RemoteUpdate}
 
   @recent_limit 20
-  # A `:simple` member's Today: the two things they can log, and the last few bottles.
+  # A `:simple` member's Today: the bottle, the diaper and (if the child tracks
+  # it) sleep, and the last few bottles.
   @simple_recent_limit 5
-  @simple_types [:feeding, :diaper]
   @tick_ms 60_000
   @nudge_minutes [-5, -15, -30]
   @note_suggestions ["Peaceful", "Restless", "Short one", "Woke a lot"]
@@ -219,8 +219,25 @@ defmodule TryggWeb.DashboardLive do
   def handle_event("start_sleep", _params, socket) do
     socket =
       case Log.start_timer(socket.assigns.current_scope, socket.assigns.current_child, :sleep) do
-        {:ok, _} -> splash(socket, "sleep_start")
+        {:ok, entry} -> logged(socket, entry, "sleep_start")
         _ -> socket
+      end
+
+    {:noreply, socket}
+  end
+
+  # Simple mode's wake-up: stops the running sleep as of now, no sheet.
+  def handle_event("stop_sleep", _params, socket) do
+    socket =
+      case Log.running(socket.assigns.summary, :sleep) do
+        %Entry{} = nap ->
+          case Log.stop_timer(socket.assigns.current_scope, nap) do
+            {:ok, entry} -> logged(socket, entry, "sleep_stop")
+            _ -> put_flash(socket, :error, "Hmm, that didn't save — try again.")
+          end
+
+        nil ->
+          socket
       end
 
     {:noreply, socket}
@@ -832,6 +849,8 @@ defmodule TryggWeb.DashboardLive do
   defp log_confirmation(%Entry{type: :diaper} = entry),
     do: "#{String.capitalize(entry.data["kind"])} logged"
 
+  defp log_confirmation(%Entry{type: :sleep, ended_at: nil}), do: "Fell asleep"
+  defp log_confirmation(%Entry{type: :sleep}), do: "Woke up"
   defp log_confirmation(%Entry{}), do: "Bottle logged"
 
   defp consume_photo(socket), do: consume_photo(socket, socket.assigns.current_child)
@@ -1156,7 +1175,7 @@ defmodule TryggWeb.DashboardLive do
     """
   end
 
-  # Simple mode (`:simple` members): Today with just the bottle and the diaper
+  # Simple mode (`:simple` members): Today with just the bottle, diaper and sleep
   # cards, each logging as it happens, and the last few entries to read. No
   # alerts, devices, customizing, back-dating, editing or links to other pages.
   def render(%{simple?: true} = assigns) do
@@ -1174,11 +1193,11 @@ defmodule TryggWeb.DashboardLive do
 
       <.loadable id="home-status" loaded={@loaded?} failed={@load_failed?}>
         <:skeleton>
-          <.home_status_skeleton types={simple_types()} footer={false} />
+          <.home_status_skeleton types={simple_types(@current_child)} footer={false} />
         </:skeleton>
         <section id="glance-cards" class="space-y-3">
           <.glance
-            :for={{type, i} <- Enum.with_index(simple_types())}
+            :for={{type, i} <- Enum.with_index(simple_types(@current_child))}
             type={type}
             index={i}
             summary={@summary}
@@ -1632,7 +1651,11 @@ defmodule TryggWeb.DashboardLive do
         label="Diaper"
         category="diaper"
         tone={if @simple?, do: "base", else: diaper_tone(@outlook)}
-        value={relative_time(time_of(@summary.last_diaper))}
+        value={
+          if @simple?,
+            do: plain_time_ago(time_of(@summary.last_diaper)),
+            else: relative_time(time_of(@summary.last_diaper))
+        }
         sub={
           if @simple?,
             do: simple_diaper_sub(@summary.last_diaper),
@@ -1654,6 +1677,53 @@ defmodule TryggWeb.DashboardLive do
               color_class={diaper_color_class(value)}
               large={@simple?}
             />
+          </div>
+        </:actions>
+      </.glance_card>
+    </div>
+    """
+  end
+
+  # Simple mode's sleep card: whether they're asleep or awake, said as loudly as
+  # it can be (asleep is green with a drifting Zzz), for how long, and a pair of
+  # buttons: Fell asleep and Woke up, with the one that doesn't apply disabled. No timer, next-nap guess, total or clock time.
+  defp glance(%{type: :sleep, simple?: true} = assigns) do
+    ~H"""
+    <div id="glance-sleep">
+      <.glance_card
+        index={@index}
+        emoji={sleep_emoji(@summary)}
+        snooze={sleeping?(@summary)}
+        label="Sleep"
+        category="sleep"
+        tone={if sleeping?(@summary), do: "success", else: "base"}
+        value={if sleeping?(@summary), do: "Asleep", else: "Awake"}
+        sub={simple_sleep_sub(@summary)}
+      >
+        <:actions>
+          <div id="log-sleep-buttons" class="grid grid-cols-2 gap-2">
+            <.button
+              id="log-sleep"
+              type="button"
+              variant="primary"
+              phx-click="start_sleep"
+              data-splash-lock
+              disabled={sleeping?(@summary)}
+              class="gap-1.5 px-1"
+            >
+              <span aria-hidden="true">😴</span> Fell asleep
+            </.button>
+            <.button
+              id="stop-sleep"
+              type="button"
+              variant="primary"
+              phx-click="stop_sleep"
+              data-splash-lock
+              disabled={not sleeping?(@summary)}
+              class="gap-1.5 px-1"
+            >
+              <span aria-hidden="true">☀️</span> Woke up
+            </.button>
           </div>
         </:actions>
       </.glance_card>
@@ -2270,7 +2340,10 @@ defmodule TryggWeb.DashboardLive do
     ]
   end
 
-  defp simple_types, do: @simple_types
+  # Sleep leads: whether the baby is asleep is what anyone checking in wants
+  # to know first.
+  defp simple_types(child),
+    do: if(Child.tracks?(child, :sleep), do: [:sleep], else: []) ++ [:feeding, :diaper]
 
   # Simple mode's diaper is wet or dirty: no "mixed" to choose.
   defp diaper_buttons(true),
@@ -2359,7 +2432,33 @@ defmodule TryggWeb.DashboardLive do
   # Simple mode's feed card says only when the last feed was: no cluster
   # call-out, no "next feed" estimate, no running total.
   defp simple_feed_value(nil), do: "No feeds yet"
-  defp simple_feed_value(%Entry{} = e), do: relative_time(feed_time(e))
+  defp simple_feed_value(%Entry{} = e), do: plain_time_ago(feed_time(e))
+
+  # Simple mode's times in words, never "2m" or "1h 5m": "just now",
+  # "2 minutes ago", "1 hour and 5 minutes ago".
+  defp plain_time_ago(nil), do: "—"
+
+  defp plain_time_ago(%DateTime{} = at) do
+    case DateTime.diff(DateTime.utc_now(), at, :second) do
+      seconds when seconds < 45 -> "just now"
+      seconds -> plain_duration(seconds) <> " ago"
+    end
+  end
+
+  defp plain_duration(seconds) when seconds >= 86_400, do: counted(div(seconds, 86_400), "day")
+
+  defp plain_duration(seconds) when seconds >= 3600 do
+    hours = counted(div(seconds, 3600), "hour")
+
+    case rem(div(seconds, 60), 60) do
+      0 -> hours
+      minutes -> "#{hours} and #{counted(minutes, "minute")}"
+    end
+  end
+
+  defp plain_duration(seconds), do: counted(max(div(seconds, 60), 1), "minute")
+
+  defp counted(n, unit), do: "#{n} #{plural(n, unit)}"
 
   defp feed_value(nil, _outlook), do: "No feeds yet"
 
@@ -2541,6 +2640,22 @@ defmodule TryggWeb.DashboardLive do
         %{state: :approaching} -> "nap window coming up"
         _ -> nil
       end
+    end
+  end
+
+  # How long they've been in the state the card names, or nothing before the
+  # first sleep is logged.
+  defp simple_sleep_sub(summary) do
+    since =
+      case Log.running(summary, :sleep) do
+        %Entry{started_at: at} -> at
+        nil -> woke_at(summary)
+      end
+
+    case since && DateTime.diff(now(), since, :second) do
+      nil -> nil
+      seconds when seconds < 60 -> "just now"
+      seconds -> "for #{plain_duration(seconds)}"
     end
   end
 

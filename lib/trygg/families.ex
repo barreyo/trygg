@@ -11,8 +11,8 @@ defmodule Trygg.Families do
   and authorizes the caller through their membership of the child's family.
   Roles form a hierarchy: `:owner` > `:caregiver` > `:simple` > `:viewer`.
   `:simple` is a caregiver for a helper (a grandparent, a nanny) who only gets
-  the stripped-down Today screen: it can read what Today shows and log a bottle
-  or a diaper as it happens, nothing else — every other write asks for
+  the stripped-down Today screen: it can read what Today shows and log a bottle,
+  a diaper or a sleep as it happens, nothing else — every other write asks for
   `:caregiver`, so a new kind of write is closed to it until someone opts in.
   A scope that came in on an API token (`scope.api_token`) is further confined to the token's
   family and can never rise above the token's role, which is never `:owner`.

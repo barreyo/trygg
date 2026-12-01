@@ -124,7 +124,7 @@ defmodule TryggWeb.CaregiverLive do
               aria-label="What they can do"
               options={[
                 {"Caregiver — can log", :caregiver},
-                {"Simple mode — bottles & diapers only", :simple},
+                {"Simple mode — bottles, diapers & sleep only", :simple},
                 {"Viewer — read only", :viewer}
               ]}
             />

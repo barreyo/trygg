@@ -18,7 +18,7 @@ defmodule TryggWeb.InviteLive do
             <p class="opacity-70 mt-2">
               {inviter_email(invite)} invited you
               <%= if invite.role == :simple do %>
-                to help out in <span class="font-medium">simple mode</span>: a single screen for logging bottles and diapers.
+                to help out in <span class="font-medium">simple mode</span>: a single screen for logging bottles, diapers and sleep.
               <% else %>
                 as a <span class="font-medium">{invite.role}</span>.
               <% end %>

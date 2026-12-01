@@ -563,11 +563,13 @@ defmodule Trygg.Log do
 
   @doc """
   Starts a running sleep or breastfeeding timer. If one is already running it is returned
-  unchanged, so tapping twice is harmless. Requires `:caregiver`.
+  unchanged, so tapping twice is harmless. Requires `:caregiver` — except for sleep,
+  which a `:simple` member may start too, but only as it happens: whatever they
+  send is dropped.
   """
   def start_timer(%Scope{} = scope, %Child{} = child, type, attrs \\ %{})
       when type in @timer_types do
-    Families.authorize!(scope, child, :caregiver)
+    role = Families.authorize!(scope, child, timer_role(type))
 
     case running_of_type(child, type) do
       %Entry{} = running ->
@@ -577,6 +579,7 @@ defmodule Trygg.Log do
         attrs =
           attrs
           |> stringify()
+          |> only_timer_now(role)
           |> Map.put("type", to_string(type))
           |> Map.put_new("started_at", DateTime.utc_now() |> DateTime.truncate(:second))
           |> Map.delete("ended_at")
@@ -590,12 +593,13 @@ defmodule Trygg.Log do
 
   @doc """
   Stops a running timer, setting `ended_at` to now and merging any extra `data`
-  from `attrs` (e.g. the bottle amount measured at the end). Requires `:caregiver`.
+  from `attrs` (e.g. the bottle amount measured at the end). Requires `:caregiver` —
+  except for sleep, which a `:simple` member may stop too, but only as it happens.
   """
   def stop_timer(%Scope{} = scope, %Entry{} = entry, attrs \\ %{}) do
-    Families.authorize!(scope, %Child{id: entry.child_id}, :caregiver)
+    role = Families.authorize!(scope, %Child{id: entry.child_id}, timer_role(entry.type))
 
-    attrs = stringify(attrs)
+    attrs = attrs |> stringify() |> only_timer_now(role)
     ended_at = Map.get(attrs, "ended_at", DateTime.utc_now() |> DateTime.truncate(:second))
     merged_data = Map.merge(entry.data || %{}, Map.get(attrs, "data", %{}) |> stringify())
 
@@ -614,6 +618,13 @@ defmodule Trygg.Log do
     |> Repo.update()
     |> broadcast(entry.child_id, :updated)
   end
+
+  defp timer_role(:sleep), do: :simple
+  defp timer_role(_type), do: :caregiver
+
+  # A `:simple` member only starts or stops a timer right now.
+  defp only_timer_now(_attrs, :simple), do: %{}
+  defp only_timer_now(attrs, _role), do: attrs
 
   defp running_of_type(child, type) do
     Entry

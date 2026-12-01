@@ -335,7 +335,7 @@ defmodule Trygg.LogTest do
       end
 
       assert_raise Trygg.Families.NotAuthorizedError, fn ->
-        Log.start_timer(simple, child, :sleep)
+        Log.start_timer(simple, child, :breastfeeding)
       end
 
       assert_raise Trygg.Families.NotAuthorizedError, fn ->
@@ -348,6 +348,41 @@ defmodule Trygg.LogTest do
       assert [%{id: id}] = Log.recent_entries(simple, child)
       assert id == entry.id
       assert %{diapers: 1} = Log.summary(simple, child).today
+    end
+
+    test "simple members start and stop a sleep, but only as it happens", %{
+      child: child,
+      scope: owner
+    } do
+      %{member_scope: simple} = simple_for(child)
+      long_ago = DateTime.add(DateTime.utc_now(), -3 * 3600, :second)
+
+      assert {:ok, nap} =
+               Log.start_timer(simple, child, :sleep, %{
+                 "started_at" => long_ago,
+                 "note" => "sneaky",
+                 "data" => %{"location" => "crib"}
+               })
+
+      assert DateTime.diff(DateTime.utc_now(), nap.started_at) < 5
+      assert nap.ended_at == nil
+      assert nap.note == nil
+      assert nap.data == %{}
+      assert nap.logged_by_id == simple.user.id
+
+      assert {:ok, woke} =
+               Log.stop_timer(simple, nap, %{"ended_at" => long_ago, "note" => "sneaky"})
+
+      assert DateTime.diff(DateTime.utc_now(), woke.ended_at) < 5
+      assert woke.note == nil
+
+      # Another caregiver's running sleep can be stopped too, a breastfeed can't.
+      {:ok, theirs} = Log.start_timer(owner, child, :sleep)
+      assert {:ok, %{ended_at: %DateTime{}}} = Log.stop_timer(simple, theirs)
+
+      {:ok, feed} = Log.start_timer(owner, child, :breastfeeding)
+
+      assert_raise Trygg.Families.NotAuthorizedError, fn -> Log.stop_timer(simple, feed) end
     end
 
     defp simple_for(child) do
