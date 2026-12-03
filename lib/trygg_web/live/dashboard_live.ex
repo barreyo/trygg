@@ -1614,6 +1614,7 @@ defmodule TryggWeb.DashboardLive do
         index={@index}
         emoji="🍼"
         label="Feeding"
+        show_label={not @simple?}
         category="feed"
         tone={if @simple?, do: "base", else: feed_tone(@outlook)}
         value={
@@ -1649,6 +1650,7 @@ defmodule TryggWeb.DashboardLive do
         index={@index}
         emoji={last_diaper_emoji(@summary.last_diaper)}
         label="Diaper"
+        show_label={not @simple?}
         category="diaper"
         tone={if @simple?, do: "base", else: diaper_tone(@outlook)}
         value={
@@ -1695,6 +1697,7 @@ defmodule TryggWeb.DashboardLive do
         emoji={sleep_emoji(@summary)}
         snooze={sleeping?(@summary)}
         label="Sleep"
+        show_label={false}
         category="sleep"
         tone={if sleeping?(@summary), do: "success", else: "base"}
         value={if sleeping?(@summary), do: "Asleep", else: "Awake"}
