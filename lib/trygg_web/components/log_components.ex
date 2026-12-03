@@ -109,6 +109,11 @@ defmodule TryggWeb.LogComponents do
   """
   attr :emoji, :string, required: true, doc: "emoji glyph shown in the bubble"
   attr :label, :string, required: true
+
+  attr :show_label, :boolean,
+    default: true,
+    doc: "false hides the title visually (simple mode); screen readers still get it"
+
   attr :value, :string, required: true
   attr :sub, :string, default: nil, doc: "neutral supporting line, e.g. \"Next ≈ 14:10\""
   attr :status, :string, default: nil, doc: "call-out pill, e.g. \"40m later than usual\""
@@ -147,7 +152,10 @@ defmodule TryggWeb.LogComponents do
           <span :if={@snooze} class="snooze glance-snooze"><i>z</i><i>z</i><i>z</i></span>
         </span>
         <div class="min-w-0 flex-1">
-          <div class="glance-label text-sm font-bold uppercase tracking-wider opacity-70">
+          <div class={[
+            "glance-label text-sm font-bold uppercase tracking-wider opacity-70",
+            !@show_label && "sr-only"
+          ]}>
             {@label}
           </div>
           <div

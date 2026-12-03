@@ -70,6 +70,23 @@ defmodule TryggWeb.SimpleModeLiveTest do
       assert has_element?(lv, "#glance-sleep")
     end
 
+    test "the cards have no visible titles, the emoji and the buttons say what they are", %{
+      conn: conn,
+      owner: owner,
+      child: child
+    } do
+      {:ok, lv, _html} = live_loaded(conn, ~p"/c/#{child}")
+
+      for id <- ~w(#glance-sleep #glance-feed #glance-diaper) do
+        # Still there for screen readers, just not on screen.
+        assert has_element?(lv, "#{id} .glance-label.sr-only")
+      end
+
+      {:ok, lv, _html} = live_loaded(log_in_user(build_conn(), owner.user), ~p"/c/#{child}")
+
+      refute has_element?(lv, ".glance-label.sr-only")
+    end
+
     test "sleep is the first card, ahead of the bottle and the diaper", %{
       conn: conn,
       child: child
