@@ -3,7 +3,9 @@
 // Android/Chrome fires `beforeinstallprompt`; we stash it and show an
 // "Install" button that replays it. iOS has no prompt API and can't deep-link
 // into a home screen web app, so we show Share → "Add to Home Screen"
-// instructions instead. Hidden once installed (standalone) or dismissed.
+// instructions instead. Chromium builds with the Web Install API
+// (`navigator.install()`) but no `beforeinstallprompt` get the same button,
+// which calls that API. Hidden once installed (standalone) or dismissed.
 //
 // The element uses `phx-update="ignore"` since visibility is client state.
 const DISMISSED_KEY = "trygg:install-dismissed"
@@ -35,6 +37,12 @@ function ios() {
   const ua = navigator.userAgent
   // iPadOS reports as Macintosh but is touch-capable.
   return /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)
+}
+
+// Web Install API (Chromium 158+). A fallback for when `beforeinstallprompt`
+// never fires; the captured prompt is still preferred when we have one.
+function webInstallSupported() {
+  return typeof navigator.install === "function"
 }
 
 function dismissed() {
@@ -69,12 +77,16 @@ const InstallPrompt = {
         this.hide()
       }
 
-      if (action === "install" && deferredPrompt) {
-        deferredPrompt.prompt()
-        deferredPrompt.userChoice.finally(() => {
-          deferredPrompt = null
-          this.hide()
-        })
+      if (action === "install") {
+        if (deferredPrompt) {
+          deferredPrompt.prompt()
+          deferredPrompt.userChoice.finally(() => {
+            deferredPrompt = null
+            this.hide()
+          })
+        } else if (webInstallSupported()) {
+          this.webInstall()
+        }
       }
     })
 
@@ -86,10 +98,32 @@ const InstallPrompt = {
     window.removeEventListener("trygg:installed", this.onInstalled)
   },
 
+  webInstall() {
+    navigator
+      .install()
+      .then(() => {
+        // The installed app is only detected from inside its own window, so
+        // remember it here to keep the banner from reappearing in this tab.
+        try {
+          localStorage.setItem(DISMISSED_KEY, "1")
+        } catch (_e) {
+          // private mode; banner may reappear next visit
+        }
+        this.hide()
+      })
+      .catch((error) => {
+        // AbortError: the user cancelled, so leave the banner for another go.
+        if (error && error.name !== "AbortError") {
+          console.warn("Trygg: navigator.install() failed", error)
+          this.hide()
+        }
+      })
+  },
+
   render() {
     if (standalone() || dismissed()) return this.hide()
 
-    if (deferredPrompt) {
+    if (deferredPrompt || (!ios() && webInstallSupported())) {
       this.iosEl.hidden = true
       this.androidEl.hidden = false
       this.el.hidden = false
