@@ -159,18 +159,21 @@ defmodule Trygg.Wrapped.Stats do
   defp milestone_dates(_q, _base, []), do: []
 
   defp milestone_dates(q, base, milestones) do
-    list = milestones |> Enum.filter(&is_integer/1) |> Enum.join(", ")
+    list = Enum.filter(milestones, &is_integer/1)
 
     q.(
       """
       SELECT n, local_at FROM (
         SELECT row_number() OVER (ORDER BY started_at, id) AS n, local_at FROM d
-      ) x WHERE n IN (#{list}) ORDER BY n
+      ) x WHERE n = ANY($4::bigint[]) ORDER BY n
       """,
-      base
+      base ++ [list]
     )
   end
 
+  # `sql` is always a literal in this module (values go through parameters) and
+  # the atom keys are our own column names, a small fixed set.
+  # sobelow_skip ["SQL.Query", "DOS.StringToAtom"]
   defp query(sql, params) do
     %{columns: cols, rows: rows} = Repo.query!(sql, params)
     cols = Enum.map(cols, &String.to_atom/1)
