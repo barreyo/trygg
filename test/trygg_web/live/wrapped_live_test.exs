@@ -52,6 +52,7 @@ defmodule TryggWeb.WrappedLiveTest do
       assert has_element?(view, "#wrapped-player-#{latest.id}[phx-hook=WrappedPlayer]")
       assert has_element?(view, "#wrapped-player-#{latest.id}[data-autoplay=true]")
       assert has_element?(view, "#wrapped-player-#{latest.id} [data-wrapped-save]")
+      assert has_element?(view, "#wrapped-player-#{latest.id}-sound[data-wrapped-sound]")
       assert has_element?(view, "#wrapped-history-#{latest.id}")
     end
 

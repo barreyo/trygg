@@ -60,23 +60,25 @@ defmodule TryggWeb.WrappedComponents do
             <.icon name="hero-play-solid" class="size-7 ml-0.5" />
           </span>
         </button>
+        <button
+          :if={@controls}
+          type="button"
+          data-wrapped-sound
+          id={"#{@id}-sound"}
+          aria-label="Sound on or off"
+          class="absolute right-2 top-2 grid size-10 cursor-pointer place-items-center rounded-full bg-black/45 text-white shadow backdrop-blur-sm transition hover:bg-black/60"
+        >
+          <.icon name="hero-speaker-wave" class="size-5 group-data-[sound-state=off]:hidden" />
+          <.icon
+            name="hero-speaker-x-mark"
+            class="hidden size-5 group-data-[sound-state=off]:inline-block"
+          />
+        </button>
         <div class="absolute inset-x-0 bottom-0 h-1 bg-black/15">
           <div data-wrapped-bar class="h-full w-0 bg-primary"></div>
         </div>
       </div>
       <div :if={@controls} class="mt-3 flex flex-wrap items-center justify-center gap-2">
-        <button
-          type="button"
-          data-wrapped-sound
-          aria-label="Sound on or off"
-          class="btn btn-sm btn-ghost btn-square"
-        >
-          <.icon name="hero-speaker-wave" class="size-4 group-data-[sound-state=off]:hidden" />
-          <.icon
-            name="hero-speaker-x-mark"
-            class="size-4 hidden group-data-[sound-state=off]:inline-block"
-          />
-        </button>
         <button type="button" data-wrapped-restart class="btn btn-sm btn-ghost">
           <.icon name="hero-arrow-path" class="size-4" /> Replay
         </button>
