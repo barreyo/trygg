@@ -1,0 +1,26 @@
+{
+  "child": "Astrid",
+  "photos": {
+    "sources": {
+      "bunny":      { "src": "/private/tmp/claude-502/-Users-johan-backman-personal-trygg--claude-worktrees-busy-kepler-513a55/be3dce4b-54c7-41d2-b4a8-9db9413400c4/images/8.jpg" },
+      "halloween":  { "src": "/private/tmp/claude-502/-Users-johan-backman-personal-trygg--claude-worktrees-busy-kepler-513a55/be3dce4b-54c7-41d2-b4a8-9db9413400c4/images/1.jpg", "crop": "580:773:195:795" },
+      "onemonth":   { "src": "/private/tmp/claude-502/-Users-johan-backman-personal-trygg--claude-worktrees-busy-kepler-513a55/be3dce4b-54c7-41d2-b4a8-9db9413400c4/images/2.jpg" },
+      "blue":       { "src": "/private/tmp/claude-502/-Users-johan-backman-personal-trygg--claude-worktrees-busy-kepler-513a55/be3dce4b-54c7-41d2-b4a8-9db9413400c4/images/4.jpg" },
+      "towel":      { "src": "/private/tmp/claude-502/-Users-johan-backman-personal-trygg--claude-worktrees-busy-kepler-513a55/be3dce4b-54c7-41d2-b4a8-9db9413400c4/images/3.jpg", "rotate": "cw" },
+      "strawberry": { "src": "/private/tmp/claude-502/-Users-johan-backman-personal-trygg--claude-worktrees-busy-kepler-513a55/be3dce4b-54c7-41d2-b4a8-9db9413400c4/images/6.jpg", "crop": "600:800:360:850" },
+      "fleece":     { "src": "/private/tmp/claude-502/-Users-johan-backman-personal-trygg--claude-worktrees-busy-kepler-513a55/be3dce4b-54c7-41d2-b4a8-9db9413400c4/images/7.jpg" },
+      "cat":        { "src": "/private/tmp/claude-502/-Users-johan-backman-personal-trygg--claude-worktrees-busy-kepler-513a55/be3dce4b-54c7-41d2-b4a8-9db9413400c4/images/9.jpg" }
+    },
+    "intro": "bunny",
+    "interludes": [
+      { "photo": "halloween", "caption": "My first Halloween", "bg": "pumpkin", "after": "shift" },
+      { "photo": "cat", "caption": "Supervisor on duty.", "bg": "ink", "after": "feedFun" }
+    ],
+    "compare": {
+      "left":  { "photo": "onemonth", "label": "1 month" },
+      "right": { "photo": "blue", "label": "2 months" }
+    },
+    "outro": ["towel", "strawberry", "fleece"]
+  },
+  "clip": { "src": "~/Downloads/Photos-1-001/cutie_vid.mp4", "rotate": "cw" }
+}
