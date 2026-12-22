@@ -300,6 +300,43 @@ defmodule Trygg.WrappedTest do
     end
   end
 
+  describe "achievements, comparison, voice" do
+    test "achievements carry over: each month celebrates only what is new" do
+      %{child: child} = setup_child()
+      [one, two, three] = Wrapped.ensure_reports(child, ~U[2026-12-14 15:00:00Z])
+
+      ids = fn r -> Enum.map(r.data["scenes"]["trophies"]["items"], & &1["id"]) end
+
+      assert "diapers_100" in ids.(one)
+      assert two.data["scenes"]["trophies"]
+      assert MapSet.disjoint?(MapSet.new(ids.(one)), MapSet.new(ids.(two)))
+
+      assert map_size(three.state["achievements"]) >= map_size(two.state["achievements"])
+      assert map_size(two.state["achievements"]) > map_size(one.state["achievements"])
+      assert "trophies" in two.data["order"]
+    end
+
+    test "later months compare against the one before; the first has nothing to compare" do
+      %{child: child} = setup_child()
+      [one, two, _three] = Wrapped.ensure_reports(child, ~U[2026-12-14 15:00:00Z])
+
+      refute Map.has_key?(one.data["scenes"], "compare")
+      assert %{"rows" => [_, _ | _]} = two.data["scenes"]["compare"]
+      assert "compare" in two.data["order"]
+    end
+
+    test "the narrator rotates and fills in captions, season and sign-off" do
+      %{child: child} = setup_child()
+      [one, two, three] = Wrapped.ensure_reports(child, ~U[2026-12-14 15:00:00Z])
+
+      assert Enum.map([one, two, three], & &1.data["voice"]) == ~w(plain sports nature)
+      assert two.data["captions"]["diapers"] == "LIVE: THE DIAPER COUNT"
+      assert one.data["captions"] == %{}
+      assert three.data["signoff"] == "A whole season done"
+      assert one.data["season"]["id"] == "autumn"
+    end
+  end
+
   describe "existing children" do
     test "missing?/2 and run_for/2 fill in recaps a child should already have" do
       %{child: child} = setup_child()
@@ -410,6 +447,11 @@ defmodule Trygg.WrappedTest do
       assert scenes["yearGrowth"]["times"] == "3.1"
       assert scenes["yearGrowth"]["doubled"]
       assert length(scenes["yearChapters"]["cards"]) == 12
+
+      # weight is read off the weigh-ins around each birthday, not repeated
+      kgs = months["columns"] |> Enum.map(& &1["kg"]) |> Enum.reject(&is_nil/1)
+      assert length(kgs) >= 8
+      assert kgs == Enum.sort(Enum.uniq(kgs))
 
       refute Enum.at(reports, 5).data["edition"] == "year"
     end

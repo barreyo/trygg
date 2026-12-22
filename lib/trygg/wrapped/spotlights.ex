@@ -26,8 +26,12 @@ defmodule Trygg.Wrapped.Spotlights do
     weight: {~w(weightHero weightChart butter), 2},
     feeding: {~w(feedHero feedChart feedFun milkBath clock24), 2},
     sleep: {~w(sleepStretch), 1},
-    fun: {~w(ageUnits awards), 2}
+    fun: {~w(ageUnits awards logDay quietNight howWeLog), 2}
   ]
+
+  # Played whenever they have something to say (a comparison needs last
+  # month, trophies need a new achievement), between the middle and the fun.
+  @forced ~w(compare trophies)
 
   # A flat-packed newborn diaper is about 2 cm thick.
   @diaper_cm 2.0
@@ -78,7 +82,10 @@ defmodule Trygg.Wrapped.Spotlights do
       "clock24" => clock24(stats),
       "sleepStretch" => sleep_stretch(stats, ctx),
       "awards" => awards(stats, ctx, child, m),
-      "ageUnits" => age_units(ctx)
+      "ageUnits" => age_units(ctx),
+      "logDay" => log_day(stats),
+      "quietNight" => quiet_night(stats),
+      "howWeLog" => how_we_log(stats)
     }
     |> Enum.reject(fn {_id, data} -> is_nil(data) end)
     |> Map.new()
@@ -92,8 +99,13 @@ defmodule Trygg.Wrapped.Spotlights do
   """
   @spec compose(MapSet.t(), Child.t(), non_neg_integer(), [String.t()], boolean()) :: [String.t()]
   def compose(available, %Child{id: child_id}, m, prev_ids, report?) do
+    forced = Enum.filter(@forced, &MapSet.member?(available, &1))
+
     picked =
       Map.new(@categories, fn {cat, {ids, n}} ->
+        # comparison and trophy scenes take fun slots, so a video stays about a minute
+        n = if cat == :fun, do: max(1, n - length(forced)), else: n
+
         chosen =
           ids
           |> Enum.filter(&MapSet.member?(available, &1))
@@ -117,7 +129,7 @@ defmodule Trygg.Wrapped.Spotlights do
       |> Enum.sort_by(fn {cat, _} -> :erlang.phash2({child_id, m, cat}) end)
       |> Enum.flat_map(&elem(&1, 1))
 
-    middle ++ picked.fun
+    middle ++ forced ++ picked.fun
   end
 
   # ----------------------------------------------------------------- diapers
@@ -239,6 +251,59 @@ defmodule Trygg.Wrapped.Spotlights do
   end
 
   defp sleep_stretch(_, _), do: nil
+
+  # --------------------------------------------------- shared moments
+  # About the family's month, never about who did what.
+
+  # The day with the most things logged.
+  defp log_day(%{window_busiest_day: %{day: day, n: n}, window: %{entries: total}})
+       when n >= 15 do
+    %{
+      count: n,
+      day: fmt_weekday_day(day),
+      average: round_half_up(total / 30),
+      weekday: weekday(day)
+    }
+  end
+
+  defp log_day(_stats), do: nil
+
+  # The longest night-time stretch with nothing to log.
+  defp quiet_night(%{window_quiet_night: %{from_local: from, to_local: to, mins: mins}})
+       when mins >= 240 do
+    %{
+      duration: duration(mins),
+      hours: round_to(mins / 60, 1),
+      from: clock(from),
+      to: clock(to),
+      fromH: from.hour + from.minute / 60,
+      toH: to.hour + to.minute / 60,
+      night: fmt_day(NaiveDateTime.to_date(from))
+    }
+  end
+
+  defp quiet_night(_stats), do: nil
+
+  # A button, a voice assistant, an integration: whatever logged the most.
+  defp how_we_log(%{window_via: [%{name: name, n: n} | _], window: %{entries: total}})
+       when n >= 5 and total > 0 do
+    %{
+      name: pretty_name(name),
+      count: n,
+      pct: round_half_up(n / total * 100),
+      total: total
+    }
+  end
+
+  defp how_we_log(_stats), do: nil
+
+  defp clock(%NaiveDateTime{hour: h, minute: min}) do
+    "#{if(rem(h, 12) == 0, do: 12, else: rem(h, 12))}:#{String.pad_leading("#{min}", 2, "0")} #{if h < 12, do: "AM", else: "PM"}"
+  end
+
+  defp pretty_name(name) do
+    name |> String.replace(["-", "_"], " ") |> String.trim() |> String.capitalize()
+  end
 
   # ------------------------------------------------------------------ awards
   defp awards(stats, ctx, %Child{id: id}, m) do
