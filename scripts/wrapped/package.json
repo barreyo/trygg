@@ -1,0 +1,8 @@
+{
+  "name": "trygg-wrapped",
+  "private": true,
+  "description": "Monthly 'wrapped' video for a child's stats. See README.md.",
+  "dependencies": {
+    "puppeteer-core": "^24.0.0"
+  }
+}

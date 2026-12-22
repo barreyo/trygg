@@ -43,6 +43,7 @@ import ChartScrub from "./hooks/chart_scrub"
 import DeviceChart from "./hooks/device_chart"
 import LoginResume from "./hooks/login_resume"
 import LoginScene from "./hooks/login_scene"
+import WrappedPlayer from "./hooks/wrapped_player"
 import {installOfflinePanel} from "./offline/panel_toggle"
 import {startAutoSync} from "./offline/auto_sync"
 import "./remote_flash"
@@ -88,6 +89,7 @@ const liveSocket = new LiveSocket("/live", Socket, {
     DeviceChart,
     LoginResume,
     LoginScene,
+    WrappedPlayer,
   },
 })
 
@@ -184,3 +186,6 @@ if (process.env.NODE_ENV === "development") {
   })
 }
 
+
+// Picking a recap in the Wrapped history scrolls back up to the player.
+window.addEventListener("wrapped:top", () => window.scrollTo({top: 0, behavior: "smooth"}))

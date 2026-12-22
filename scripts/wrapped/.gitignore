@@ -1,0 +1,6 @@
+node_modules/
+package-lock.json
+# Only each month's config.json is tracked. Everything else is generated or is
+# the child's data (stats, photos, videos).
+months/*/*
+!months/*/config.json

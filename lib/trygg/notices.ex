@@ -31,15 +31,21 @@ defmodule Trygg.Notices do
   end
 
   @doc """
-  Hides `keys` for `@dismiss_days` days from `now`, extending any existing
-  dismissal, and returns the resulting set of hidden keys.
+  Hides `keys` for `days` days (default `dismiss_days/0`) from `now`, extending
+  any existing dismissal, and returns the resulting set of hidden keys.
   """
-  def dismiss(%Scope{user: user} = scope, %Child{} = child, keys, now \\ DateTime.utc_now())
+  def dismiss(
+        %Scope{user: user} = scope,
+        %Child{} = child,
+        keys,
+        now \\ DateTime.utc_now(),
+        days \\ @dismiss_days
+      )
       when is_list(keys) do
     Families.authorize!(scope, child, :viewer)
 
     now = DateTime.truncate(now, :second)
-    until = DateTime.add(now, @dismiss_days * 86_400, :second)
+    until = DateTime.add(now, days * 86_400, :second)
 
     rows =
       keys

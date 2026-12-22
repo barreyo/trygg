@@ -1,7 +1,7 @@
 defmodule TryggWeb.DashboardLive do
   use TryggWeb, :live_view
 
-  alias Trygg.{Devices, Families, Growth, Log, Notices, Push, Reports}
+  alias Trygg.{Devices, Families, Growth, Log, Notices, Push, Reports, Wrapped}
   alias Trygg.Accounts.Scope
   alias Trygg.Families.Child
   alias Trygg.Log.Entry
@@ -54,6 +54,7 @@ defmodule TryggWeb.DashboardLive do
       |> assign(:vapid_public_key, Push.vapid_public_key())
       |> assign(:dismissed_notices, MapSet.new())
       |> assign(summary: nil, outlook: nil, weight_reminder: nil, rhythm_center: nil)
+      |> assign(:wrapped, nil)
       |> assign(:entries_empty?, false)
       |> assign(:devices, [])
       |> assign(:pinned, MapSet.new())
@@ -279,6 +280,19 @@ defmodule TryggWeb.DashboardLive do
       )
 
     {:noreply, assign(socket, :dismissed_notices, dismissed)}
+  end
+
+  # The monthly wrapped card is dismissed for good (per caregiver).
+  def handle_event("dismiss_wrapped", %{"id" => id}, socket) do
+    scope = socket.assigns.current_scope
+    child = socket.assigns.current_child
+
+    with %{id: report_id} = report <- socket.assigns.wrapped,
+         true <- to_string(report_id) == id do
+      Wrapped.dismiss(scope, child, report)
+    end
+
+    {:noreply, assign(socket, :wrapped, nil)}
   end
 
   def handle_event("request_stop", _params, socket) do
@@ -918,7 +932,8 @@ defmodule TryggWeb.DashboardLive do
       summary: Log.summary(scope, child),
       outlook: Reports.outlook(scope, child),
       weight_reminder: Growth.weight_check_reminder(scope, child),
-      dismissed_notices: Notices.dismissed(scope, child)
+      dismissed_notices: Notices.dismissed(scope, child),
+      wrapped: Wrapped.home_card(scope, child)
     }
   end
 
@@ -928,6 +943,7 @@ defmodule TryggWeb.DashboardLive do
     |> assign(:outlook, status.outlook)
     |> assign(:weight_reminder, status.weight_reminder)
     |> assign(:dismissed_notices, status.dismissed_notices)
+    |> assign(:wrapped, status.wrapped)
     |> assign_rhythm_center()
     |> push_offline_snapshot(socket.assigns.current_scope, socket.assigns.current_child, summary)
   end
@@ -1338,6 +1354,9 @@ defmodule TryggWeb.DashboardLive do
                   on_dismiss="dismiss_notice"
                 />
               </div>
+
+              <%!-- Monthly "wrapped" video: shows when a new one is ready, until dismissed --%>
+              <.wrapped_card :if={@wrapped} report={@wrapped} child={@current_child} />
 
               <%!-- Weight-check reminder — CDC well-child cadence, also emailed to caregivers --%>
               <div

@@ -1,0 +1,416 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Wrapped</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500..800&family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+  html, body { margin: 0; background: #000; }
+  canvas { display: block; width: 1080px; height: 1920px; }
+  body.play canvas { width: auto; height: 100vh; aspect-ratio: 9 / 16; margin: 0 auto; }
+</style>
+<canvas id="c" width="1080" height="1920"></canvas>
+<script src="data.js"></script>
+<script>
+// Data-driven 1080x1920 timeline. All numbers and photo names come from data.js
+// (built by build_data.py); nothing here is specific to one month or one child.
+// renderFrame(t) draws the state at time t (seconds) and never reads the clock,
+// so render.cjs can step it frame by frame. Open with #play to watch it live.
+const DATA = window.DATA;
+const W = 1080, H = 1920;
+const cv = document.getElementById('c');
+const x = cv.getContext('2d');
+const C = { ink: '#12203a', paper: '#f6f8fc', sky: '#cfe1fb', butter: '#fbe39a', pee: '#2f6fdb', mixed: '#e0a21b', poo: '#a4511f', peeSoft: '#6aa3f5', pumpkin: '#f08a24', white: '#ffffff', ice: '#f1f4fa' };
+const D = '"Bricolage Grotesque", "Avenir Next", sans-serif';
+const B = '"DM Sans", system-ui, sans-serif';
+
+const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
+const eo = v => 1 - Math.pow(1 - clamp(v), 3);
+const eob = v => { v = clamp(v); const c1 = 1.70158, c3 = c1 + 1; return 1 + c3 * Math.pow(v - 1, 3) + c1 * Math.pow(v - 1, 2); };
+const seg = (lt, d, dur = 0.7) => clamp((lt - d) / dur);
+const fixed = (v, n) => (Math.round(v * Math.pow(10, n) + 1e-6) / Math.pow(10, n)).toFixed(n);
+
+const IMG = {};
+const imagesReady = Promise.all(DATA.photoNames.map(n => new Promise((res, rej) => {
+  const im = new Image();
+  im.onload = () => { IMG[n] = im; res(); };
+  im.onerror = () => rej(new Error('missing assets/' + n + '.jpg'));
+  im.src = 'assets/' + n + '.jpg';
+})));
+
+function bg(color) { x.fillStyle = color; x.fillRect(-100, -300, W + 200, H + 600); }
+
+function text(s, px, py, size, color, o = {}) {
+  const { w = 700, align = 'center', font = D, a = 1, ls = 0, maxW = 0 } = o;
+  x.save();
+  x.globalAlpha *= a;
+  x.fillStyle = color;
+  x.textAlign = align;
+  x.textBaseline = 'alphabetic';
+  x.letterSpacing = ls + 'px';
+  x.font = `${w} ${size}px ${font}`;
+  if (maxW) {
+    const m = x.measureText(s).width;
+    if (m > maxW) x.font = `${w} ${size * maxW / m}px ${font}`;
+  }
+  x.fillText(s, px, py);
+  x.restore();
+}
+
+function rt(s, px, py, size, color, lt, delay, o = {}) {
+  const p = eo(seg(lt, delay));
+  text(s, px, py + (1 - p) * 50, size, color, { ...o, a: (o.a ?? 1) * p });
+}
+
+// Fixed-advance digits so count-ups do not jitter; '.' and ',' are narrow.
+function num(s, cx, py, size, color, o = {}) {
+  const { w = 800, a = 1 } = o;
+  x.save();
+  x.globalAlpha *= a;
+  x.fillStyle = color;
+  x.font = `${w} ${size}px ${D}`;
+  x.textAlign = 'center';
+  x.letterSpacing = '0px';
+  const w0 = x.measureText('0').width;
+  const adv = ch => (ch === '.' || ch === ',') ? w0 * 0.42 : w0 * 0.97;
+  const total = [...s].reduce((t, ch) => t + adv(ch), 0);
+  let px = cx - total / 2;
+  for (const ch of s) { x.fillText(ch, px + adv(ch) / 2, py); px += adv(ch); }
+  x.restore();
+}
+
+function popped(cx, cy, p, fn) {
+  x.save();
+  x.translate(cx, cy); x.scale(p, p); x.translate(-cx, -cy);
+  fn();
+  x.restore();
+}
+
+function rrect(px, py, w, h, r, color) {
+  x.fillStyle = color;
+  x.beginPath();
+  x.roundRect(px, py, w, h, r);
+  x.fill();
+}
+
+// A 3:4 photo card with a white border and shadow.
+function photo(name, cx, cy, w, rot, pop = 1, zoom = 1) {
+  if (!name || !IMG[name] || pop <= 0.001) return;
+  const img = IMG[name], h = w * 4 / 3, b = 14;
+  x.save();
+  x.translate(cx, cy); x.rotate(rot * Math.PI / 180); x.scale(pop, pop);
+  x.shadowColor = 'rgba(18,32,58,0.35)'; x.shadowBlur = 50; x.shadowOffsetY = 24;
+  rrect(-w / 2 - b, -h / 2 - b, w + 2 * b, h + 2 * b, 26, '#fff');
+  x.shadowColor = 'transparent';
+  x.beginPath(); x.roundRect(-w / 2, -h / 2, w, h, 16); x.clip();
+  const iw = img.naturalWidth, ih = img.naturalHeight, sw = iw / zoom, sh = ih / zoom;
+  x.drawImage(img, (iw - sw) / 2, (ih - sh) / 2, sw, sh, -w / 2, -h / 2, w, h);
+  x.restore();
+}
+
+function chip(s, rx, ry, bgc, fg, a) {
+  x.save();
+  x.globalAlpha *= a;
+  x.font = '700 32px ' + B; x.letterSpacing = '0px';
+  const w = x.measureText(s).width + 44;
+  rrect(rx - w, ry - 38, w, 54, 27, bgc);
+  x.fillStyle = fg; x.textAlign = 'center'; x.fillText(s, rx - w / 2, ry);
+  x.restore();
+}
+
+// Equal-width bars across the 880px chart area.
+function barGeometry(n) {
+  const gap = n > 6 ? 20 : 30, bw = (880 - gap * (n - 1)) / n;
+  return { gap, bw, x0: 100 };
+}
+
+// ---------------------------------------------------------------- scenes
+function sIntro(lt) {
+  bg(C.butter);
+  rt(DATA.eyebrow, 540, 300, 34, C.ink, lt, 0.1, { w: 700, font: B, ls: 4, maxW: 940, a: 0.75 });
+  rt(DATA.child + "'s", 540, 460, 130, C.ink, lt, 0.2, { w: 800, ls: -4, maxW: 920 });
+  rt(DATA.ageTitle + ',', 540, 650, 200, C.pee, lt, 0.35, { w: 800, maxW: 900, ls: -6 });
+  rt('wrapped.', 540, 795, 130, C.ink, lt, 0.5, { w: 800, ls: -4 });
+  const p = eob(seg(lt, 0.6, 0.7));
+  if (DATA.photos.intro) photo(DATA.photos.intro, 540, 1220, 500, -3 - (1 - p) * 10, p, 1 + 0.05 * lt / 2.6);
+  else {
+    // No photo: a row of headline stats instead.
+    const Wt = DATA.weight, F = DATA.feeding;
+    const items = [];
+    if (DATA.diapers) items.push([String(DATA.diapers.total), 'diapers', C.pee]);
+    if (Wt) items.push([Wt.now, 'kg', C.pee]);
+    if (F) items.push([String(Math.round(F.litersValue)), 'liters of milk', '#8a6410']);
+    const step = 880 / items.length;
+    items.forEach(([v, l, col], i) => {
+      const cx = 100 + step * (i + 0.5);
+      rt(v, cx, 1190, items.length > 2 ? 110 : 140, col, lt, 0.9 + i * 0.2, { w: 800, maxW: step - 20 });
+      rt(l, cx, 1255, 38, C.ink, lt, 1.0 + i * 0.2, { w: 600, font: B, a: 0.8, maxW: step - 20 });
+    });
+  }
+}
+
+function sDiapers(lt) {
+  const d = DATA.diapers;
+  bg(C.ink);
+  rt('DIAPERS SO FAR', 540, 400, 38, C.ice, lt, 0.05, { w: 700, font: B, ls: 6, a: 0.7 });
+  const n = Math.round(d.total * eo((lt - 0.3) / 1.9));
+  num(String(n), 540, 930, d.total >= 1000 ? 360 : 440, C.butter, { a: eo(seg(lt, 0.2, 0.3)) });
+  rt(`in ${d.days} days`, 540, 1030, 84, C.white, lt, 1.6, { w: 800 });
+  rt(`That is ${d.perDay} a day`, 540, 1115, 52, C.ice, lt, 1.9, { w: 500, font: B, a: 0.85 });
+  [[d.kinds.pee, 'pee', C.peeSoft, 220, 2.2], [d.kinds.mixed, 'mixed', '#f0b43c', 540, 2.4], [d.kinds.poo, 'poo', '#d08a5c', 860, 2.6]].forEach(([n2, l, col, cx, dl]) => {
+    rt(String(n2), cx, 1330, 120, col, lt, dl, { w: 800 });
+    rt(l, cx, 1395, 44, C.ice, lt, dl + 0.1, { w: 600, font: B, a: 0.85 });
+  });
+}
+
+function sReport(lt) {
+  const R = DATA.diapers.report;
+  bg(C.paper);
+  rt('REPORT CARD', 540, 310, 34, C.ink, lt, 0.05, { w: 700, font: B, ls: 6, a: 0.6 });
+  rt("How last month's", 540, 420, 92, C.ink, lt, 0.1, { w: 800, maxW: 920, ls: -2 });
+  rt('projections did', 540, 520, 92, C.ink, lt, 0.25, { w: 800, maxW: 920, ls: -2 });
+  R.rows.forEach(([label, proj, act, verdict, hit], i) => {
+    const d = 0.9 + i * 1.3, y = 640 + i * 262;
+    const p = eo(seg(lt, d, 0.6));
+    x.save(); x.globalAlpha *= p; x.translate(0, (1 - p) * 40);
+    x.fillStyle = 'rgba(18,32,58,0.2)'; x.fillRect(90, y - 40, 900, 4);
+    text(label, 90, y + 14, 34, C.ink, { w: 700, font: B, ls: 4, align: 'left', a: 0.6 });
+    text('Projected', 90, y + 70, 30, C.ink, { w: 600, font: B, align: 'left', a: 0.55 });
+    text(proj, 90, y + 140, 64, C.ink, { w: 700, align: 'left', a: 0.5, maxW: 330 });
+    text('→', 450, y + 135, 56, C.ink, { w: 500, a: 0.4 });
+    text('Actual', 540, y + 70, 30, C.ink, { w: 600, font: B, align: 'left', a: 0.55 });
+    text(act, 540, y + 150, 90, C.ink, { w: 800, align: 'left', maxW: 440, ls: -2 });
+    x.restore();
+    chip(verdict, 990, y + 14, hit ? C.pee : C.mixed, hit ? C.white : C.ink, eo(seg(lt, d + 0.5, 0.4)));
+  });
+  if (R.footer) rt(R.footer, 540, 640 + R.rows.length * 262 + 50, 40, C.ink, lt, 1.0 + R.rows.length * 1.3, { w: 600, font: B, a: 0.75, maxW: 920 });
+}
+
+function sShift(lt) {
+  const d = DATA.diapers;
+  bg(C.sky);
+  rt(d.shiftTitle[0], 540, 360, 108, C.ink, lt, 0.05, { w: 800, maxW: 920, ls: -3 });
+  rt(d.shiftTitle[1], 540, 470, 108, C.ink, lt, 0.2, { w: 800, maxW: 920, ls: -3 });
+  const cols = [C.pee, C.mixed, C.poo];
+  const base = 1130, maxH = 460, { gap, bw, x0 } = barGeometry(d.weekly.length);
+  const maxTot = Math.max(...d.weekly.map(w => w[0] + w[1] + w[2]));
+  d.weekly.forEach((wk, wi) => {
+    const p = eo(seg(lt, 0.5 + wi * 0.12, 0.7));
+    const bx = x0 + wi * (bw + gap);
+    let yy = base;
+    wk.forEach((v, i) => {
+      const h = (v / maxTot) * maxH * p;
+      if (h > 1) { yy -= h; rrect(bx, yy, bw, Math.max(0, h - 3), i === 2 ? [8, 8, 0, 0] : 0, cols[i]); }
+    });
+    text(String(wk[0] + wk[1] + wk[2]), bx + bw / 2, yy - 18, 34, C.ink, { w: 800, a: p });
+    text(d.weeklyLabels[wi], bx + bw / 2, base + 46, 30, C.ink, { w: 600, font: B, a: 0.7 });
+  });
+  const ly = 1235;
+  [['Pee', C.pee, 250], ['Mixed', C.mixed, 540], ['Poo', C.poo, 830]].forEach(([l, col, cx]) => {
+    const a = eo(seg(lt, 1.8, 0.4));
+    x.save(); x.globalAlpha *= a; rrect(cx - 80, ly - 24, 28, 28, 6, col); x.restore();
+    text(l, cx - 40, ly, 38, C.ink, { w: 600, font: B, align: 'left', a });
+  });
+  rt('Poo or mixed, per day', 540, 1330, 40, C.ink, lt, 2.2, { w: 600, font: B, a: 0.85 });
+  rt(`${d.pooFrom} → ${d.pooTo}`, 540, 1465, 160, C.poo, lt, 2.5, { w: 800, ls: -3 });
+}
+
+function sInterlude(lt, idx) {
+  const it = DATA.photos.interludes[idx];
+  const bgc = C[it.bg] || C.sky;
+  const dark = it.bg === 'ink' || it.bg === 'blue';
+  bg(bgc);
+  const p = eob(seg(lt, 0.1, 0.6)), sgn = idx % 2 ? 1 : -1;
+  photo(it.photo, 540, 930, 600, sgn * 3 + sgn * (1 - p) * 12, p, 1 + 0.06 * lt / 1.8);
+  rt(it.caption, 540, 1490, 84, dark ? C.butter : C.ink, lt, 0.5, { w: 800, maxW: 920, ls: -2 });
+}
+
+function sWeightHero(lt) {
+  const Wt = DATA.weight;
+  bg(C.pee);
+  rt('WEIGHT', 540, 400, 38, C.white, lt, 0.05, { w: 700, font: B, ls: 6, a: 0.8 });
+  const p = eo((lt - 0.3) / 1.6);
+  const str = p >= 1 ? Wt.now : fixed(Wt.startValue + (Wt.nowValue - Wt.startValue) * p, 2);
+  num(str, 540, 900, 380, C.white, { a: eo(seg(lt, 0.2, 0.3)) });
+  rt('kg', 540, 1030, 120, C.butter, lt, 1.0, { w: 800 });
+  rt(Wt.lbOz, 540, 1125, 62, C.white, lt, 1.2, { w: 500, font: B });
+  if (Wt.asOf) rt(`latest weigh-in, ${Wt.asOf}`, 540, 1195, 40, C.white, lt, 1.4, { w: 500, font: B, a: 0.75 });
+  rt(`${Wt.startLabel === 'Birth' ? 'Born at' : 'First reading'} ${Wt.start} kg`, 540, 1290, 54, C.white, lt, 1.7, { w: 500, font: B, a: 0.9 });
+  rt(Wt.gain, 540, 1385, 92, C.butter, lt, 1.9, { w: 800, maxW: 900 });
+}
+
+function sWeightChart(lt) {
+  const Wt = DATA.weight, S = Wt.series;
+  bg(C.paper);
+  const title = Wt.recent ? ['Gaining about', `${Wt.recent.perDay} grams a day`] : ['Growing', 'steadily'];
+  rt(title[0], 540, 360, 96, C.ink, lt, 0.05, { w: 800, maxW: 920, ls: -3 });
+  rt(title[1], 540, 462, 96, C.ink, lt, 0.2, { w: 800, maxW: 920, ls: -3 });
+  const cx0 = 200, cw = 770, top = 620, base = 1220, kmin = Wt.kmin, kmax = Wt.kmax, last = Wt.lastDay;
+  const X = d => cx0 + d / last * cw, Y = k => base - (k - kmin) / (kmax - kmin) * (base - top);
+  for (let k = Math.ceil(kmin); k < kmax; k++) {
+    x.fillStyle = 'rgba(18,32,58,0.13)'; x.fillRect(190, Y(k), cw + 10, 3);
+    text(k + ' kg', 110, Y(k) + 10, 28, C.ink, { w: 600, font: B, align: 'left', a: 0.55 });
+  }
+  const t = last * eo(seg(lt, 0.5, 2.2));
+  const pts = [];
+  for (let i = 0; i < S.length; i++) {
+    if (S[i][0] <= t) pts.push(S[i]);
+    else {
+      const a = S[i - 1], b = S[i], f = (t - a[0]) / (b[0] - a[0]);
+      pts.push([t, a[1] + (b[1] - a[1]) * f]);
+      break;
+    }
+  }
+  x.save();
+  x.beginPath(); x.moveTo(X(pts[0][0]), base);
+  pts.forEach(([d, k]) => x.lineTo(X(d), Y(k)));
+  x.lineTo(X(pts[pts.length - 1][0]), base); x.closePath();
+  x.fillStyle = 'rgba(47,111,219,0.14)'; x.fill();
+  x.beginPath();
+  pts.forEach(([d, k], i) => i ? x.lineTo(X(d), Y(k)) : x.moveTo(X(d), Y(k)));
+  x.strokeStyle = C.pee; x.lineWidth = 9; x.lineJoin = 'round'; x.lineCap = 'round'; x.stroke();
+  x.restore();
+  const keyDays = new Set(Wt.marks.map(m => m.d));
+  S.forEach(([d, k]) => {
+    if (d > t) return;
+    const key = keyDays.has(d);
+    x.fillStyle = C.paper; x.beginPath(); x.arc(X(d), Y(k), key ? 15 : 9, 0, 7); x.fill();
+    x.fillStyle = C.pee; x.beginPath(); x.arc(X(d), Y(k), key ? 10 : 5.5, 0, 7); x.fill();
+  });
+  Wt.marks.forEach(m => {
+    const a = m.kind === 'start' ? eo(seg(lt, 0.7, 0.4)) : eo(clamp((t - m.d + 0.5) / 0.5));
+    const px = X(m.d), py = Y(m.kg);
+    if (m.kind === 'start') text(m.text, px + 6, py - 36, 34, C.ink, { w: 700, align: 'left', a });
+    else if (m.kind === 'nadir') text(m.text, px - 8, py + 62, 32, C.ink, { w: 700, font: B, align: 'left', a });
+    else if (m.kind === 'month') text(m.text, px + 22, py + 64, 34, C.ink, { w: 700, align: 'left', a });
+    else text(m.text, px - 14, py - 38, 46, C.pee, { w: 800, align: 'right', a });
+  });
+  Wt.xlabels.forEach(([d, l, al]) => {
+    text(l, al === 'left' ? cx0 : al === 'right' ? cx0 + cw : X(d), base + 56, 32, C.ink, { w: 600, font: B, align: al, a: 0.7 });
+  });
+  if (Wt.recent) rt(Wt.recent.text, 540, 1380, 54, C.ink, lt, 3.0, { w: 800, maxW: 920 });
+  if (Wt.regainDay != null) rt(`Back above birth weight by day ${Wt.regainDay}`, 540, 1445, 40, C.ink, lt, 3.3, { w: 500, font: B, a: 0.8, maxW: 920 });
+}
+
+function sCompare(lt) {
+  const Cm = DATA.photos.compare;
+  bg(C.sky);
+  rt(Cm.delta, 540, 420, 190, C.pee, lt, 0.05, { w: 800, ls: -5, maxW: 920 });
+  rt(Cm.period, 540, 505, 56, C.ink, lt, 0.25, { w: 600, font: B, a: 0.85 });
+  const p1 = eob(seg(lt, 0.35, 0.6)), p2 = eob(seg(lt, 0.85, 0.6));
+  photo(Cm.left.photo, 290, 1010, 430, -4 - (1 - p1) * 10, p1);
+  photo(Cm.right.photo, 790, 1060, 430, 3 + (1 - p2) * 10, p2);
+  rt(Cm.left.label, 290, 1430, 60, C.ink, lt, 0.9, { w: 800, maxW: 400 });
+  rt(Cm.left.kg + ' kg', 290, 1490, 48, C.ink, lt, 1.0, { w: 600, font: B, a: 0.85 });
+  rt(Cm.right.label, 790, 1470, 60, C.ink, lt, 1.4, { w: 800, maxW: 400 });
+  rt(Cm.right.kg + ' kg', 790, 1530, 48, C.ink, lt, 1.5, { w: 600, font: B, a: 0.85 });
+}
+
+function sFeedHero(lt) {
+  const F = DATA.feeding;
+  bg(C.ink);
+  rt('FEEDING', 540, 400, 38, C.ice, lt, 0.05, { w: 700, font: B, ls: 6, a: 0.7 });
+  const p = eo((lt - 0.3) / 1.9);
+  num(p >= 1 ? F.liters : fixed(F.litersValue * p, 1), 540, 930, 400, C.butter, { a: eo(seg(lt, 0.2, 0.3)) });
+  rt('liters of milk', 540, 1050, 96, C.white, lt, 1.7, { w: 800 });
+  rt(`${F.bottles} bottles in ${F.days} days`, 540, 1145, 54, C.ice, lt, 2.0, { w: 500, font: B });
+  rt(`About ${F.gallons} gallons`, 540, 1215, 46, C.ice, lt, 2.2, { w: 500, font: B, a: 0.8 });
+}
+
+function sFeedChart(lt) {
+  const F = DATA.feeding;
+  bg(C.butter);
+  rt('Bottles got bigger', 540, 380, 112, C.ink, lt, 0.05, { w: 800, maxW: 920, ls: -3 });
+  rt('Average bottle size, by week (ml)', 540, 455, 42, C.ink, lt, 0.2, { w: 500, font: B, a: 0.8, maxW: 920 });
+  const base = 1180, maxH = 520, { gap, bw, x0 } = barGeometry(F.weekly.length);
+  const mx = Math.max(...F.weekly) * 1.03;
+  F.weekly.forEach((v, i) => {
+    const p = eo(seg(lt, 0.4 + i * 0.1, 0.7));
+    const bx = x0 + i * (bw + gap), h = v / mx * maxH * p;
+    rrect(bx, base - h, bw, h, [8, 8, 0, 0], i === F.weekly.length - 1 ? C.ink : C.pee);
+    text(String(v), bx + bw / 2, base - h - 18, 34, C.ink, { w: 800, a: p });
+    text(F.weeklyLabels[i], bx + bw / 2, base + 46, 30, C.ink, { w: 600, font: B, a: 0.7 });
+  });
+  rt(`${F.from} → ${F.to} ml`, 540, 1385, 140, C.ink, lt, 2.2, { w: 800, ls: -3, maxW: 920 });
+  rt(`from ${F.fromOz} oz to ${F.toOz} oz per feed`, 540, 1455, 46, C.ink, lt, 2.5, { w: 500, font: B, a: 0.85 });
+}
+
+function sFeedFun(lt) {
+  const F = DATA.feeding;
+  bg(C.paper);
+  rt('Feeding, by the numbers', 540, 380, 96, C.ink, lt, 0.05, { w: 800, maxW: 920, ls: -3 });
+  F.rows.forEach(([v, l], i) => {
+    const p = eo(seg(lt, 0.4 + i * 0.4, 0.6));
+    const y = 560 + i * 235;
+    x.save(); x.globalAlpha *= p; x.translate((1 - p) * 160, 0);
+    x.fillStyle = 'rgba(18,32,58,0.25)'; x.fillRect(90, y - 100, 900, 4);
+    text(v, 90, y + 40, 140, C.ink, { w: 800, align: 'left', ls: -3, maxW: 900 });
+    text(l, 94, y + 100, 44, C.ink, { w: 500, font: B, align: 'left', maxW: 890 });
+    x.restore();
+  });
+}
+
+function sOutro(lt) {
+  bg(C.butter);
+  rt('Happy', 540, 430, 170, C.ink, lt, 0.15, { w: 800, ls: -5 });
+  rt(DATA.ageTitle + ',', 540, 640, 230, C.pee, lt, 0.3, { w: 800, ls: -7, maxW: 920 });
+  rt(DATA.child + '.', 540, 800, 160, C.ink, lt, 0.45, { w: 800, ls: -5, maxW: 920 });
+  const sets = { 1: [[540, 1270, 0]], 2: [[380, 1270, -5], [700, 1270, 5]], 3: [[215, 1250, -6], [540, 1290, 0], [865, 1250, 6]] };
+  const names = DATA.photos.outro.slice(0, 3);
+  (sets[names.length] || []).forEach(([cx, cy, rot], i) => {
+    const p = eob(seg(lt, 0.8 + i * 0.2, 0.6));
+    photo(names[i], cx, cy, names.length === 3 ? 310 : 380, rot - (1 - p) * 8, p);
+  });
+}
+
+// ------------------------------------------------------------- timeline
+const SCENE_DEFS = {
+  intro: [2.6, sIntro], diapers: [3.6, sDiapers], report: [1.7 + 1.3 * (((DATA.diapers || {}).report || { rows: [] }).rows.length), sReport],
+  shift: [3.8, sShift], weightHero: [3.4, sWeightHero], weightChart: [4.6, sWeightChart], compare: [3.4, sCompare],
+  feedHero: [3.4, sFeedHero], feedChart: [4.0, sFeedChart], feedFun: [3.4, sFeedFun], outro: [3.4, sOutro],
+};
+const SCENES = DATA.order.map(id => id.startsWith('i:')
+  ? [1.8, lt => sInterlude(lt, Number(id.slice(2)))]
+  : SCENE_DEFS[id]);
+const STARTS = SCENES.reduce((a, s, i) => (a.push(i ? a[i - 1] + SCENES[i - 1][0] : 0), a), []);
+const TOTAL = STARTS[STARTS.length - 1] + SCENES[SCENES.length - 1][0];
+const TR = 0.55;
+
+window.TOTAL = TOTAL;
+window.STARTS = STARTS;
+window.SCENE_IDS = DATA.order;
+window.renderFrame = function (t) {
+  t = clamp(t, 0, TOTAL - 0.001);
+  let i = STARTS.length - 1;
+  while (STARTS[i] > t) i--;
+  const lt = t - STARTS[i];
+  x.save();
+  x.translate(0, 80);
+  if (i > 0 && lt < TR) {
+    SCENES[i - 1][1](SCENES[i - 1][0] + lt);
+    const r = eo(lt / TR) * 2500;
+    x.beginPath(); x.arc(540, 1350, r, 0, 7); x.clip();
+  }
+  SCENES[i][1](lt);
+  x.restore();
+};
+
+window.fontsReady = Promise.all([
+  ...[500, 600, 700, 800].map(w => document.fonts.load(`${w} 100px "Bricolage Grotesque"`)),
+  ...[500, 600, 700].map(w => document.fonts.load(`${w} 40px "DM Sans"`)),
+  imagesReady,
+]).then(() => document.fonts.ready);
+
+if (location.hash === '#play') {
+  document.body.classList.add('play');
+  window.fontsReady.then(() => {
+    const t0 = performance.now();
+    (function loop() {
+      window.renderFrame(((performance.now() - t0) / 1000) % (TOTAL + 1));
+      requestAnimationFrame(loop);
+    })();
+  });
+} else {
+  window.fontsReady.then(() => window.renderFrame(0));
+}
+</script>
