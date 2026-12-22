@@ -68,6 +68,9 @@ defmodule TryggWeb.Router do
     post "/children/:child_id/entries/:id/stop", EntryController, :stop
     delete "/children/:child_id/entries/:id", EntryController, :delete
 
+    get "/devices", DeviceController, :index
+    post "/devices/:hardware_id/readings", DeviceController, :create
+
     get "/firmware/button", FirmwareController, :show
     get "/firmware/button/image", FirmwareController, :image
   end
@@ -149,6 +152,7 @@ defmodule TryggWeb.Router do
       live "/c/:id/log", TimelineLive, :index
       live "/c/:id/sleep", SleepLive, :index
       live "/c/:id/sleep/toolkit", SleepToolkitLive, :index
+      live "/c/:id/sleep/schedule", SleepScheduleLive, :index
       live "/c/:id/sleep/plan", SleepPlanLive, :index
       live "/c/:id/sleep/playbooks", SleepPlaybooksLive, :index
       live "/c/:id/sleep/night", SleepNightLive, :index
@@ -157,6 +161,8 @@ defmodule TryggWeb.Router do
       live "/c/:id/wrapped", WrappedLive, :index
       live "/c/:id/wrapped/:report_id", WrappedLive, :show
       live "/c/:id/caregivers", CaregiverLive, :index
+      live "/c/:id/devices", DevicesLive, :index
+      live "/c/:id/devices/:device_id", DeviceLive, :show
 
       live "/invites/:token", InviteLive, :show
       live "/preferences", PreferencesLive, :edit

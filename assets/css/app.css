@@ -135,6 +135,8 @@
   --color-diaper-poo-content: oklch(96% 0.01 90);
   --color-diaper-mixed: oklch(56% 0.19 35);
   --color-diaper-mixed-content: oklch(98% 0.02 60);
+  /* Room sensors: a fresh pink, apart from sleep (indigo), feeding (blue) and diapers (yellow) */
+  --color-device: oklch(70% 0.19 350);
 }
 
 /*
@@ -190,6 +192,44 @@
  */
 html, body { overflow-x: clip; }
 html { overscroll-behavior-y: none; }
+
+/*
+ * Simple mode (`Layouts.app` marks its page with `data-simple-mode`) scales
+ * everything up: type, buttons and spacing are all rem-based, so a bigger root
+ * font size enlarges the whole screen in proportion. `:has` ties it to the page
+ * being shown, so it drops away on any navigation out of simple mode.
+ */
+html:has([data-simple-mode]) { font-size: 125%; }
+
+/*
+ * Faint text is hard to read with poor eyesight, so simple mode drops the
+ * dimming (`opacity-70` labels, `opacity-80` sub-lines) and lifts the smallest
+ * type. Unlayered, so it beats the utilities it overrides.
+ */
+[data-simple-mode] .opacity-70,
+[data-simple-mode] .opacity-80 { opacity: 1; }
+[data-simple-mode] .text-xs { font-size: 0.875rem; line-height: 1.25rem; }
+
+/*
+ * A disabled button (a sleep card's "Fell asleep" while they already are) fades
+ * to near-invisible by default, which reads as broken. Here it stays legible but
+ * is plainly off: no fill, a dashed outline, no raised edge.
+ */
+[data-simple-mode] .btn:is(:disabled, [disabled]),
+[data-simple-mode] .btn:is(:disabled, [disabled]):hover {
+  --btn-fg: color-mix(in oklab, var(--color-base-content) 75%, transparent);
+  --btn-border: color-mix(in oklab, var(--color-base-content) 40%, transparent);
+  background-color: transparent;
+  border-width: 2px;
+  border-style: dashed;
+}
+
+/* The glance cards' type, a step up again: what the card says is the whole screen */
+[data-simple-mode] .glance-label { font-size: 1rem; }
+[data-simple-mode] .glance-value { font-size: 2rem; }
+/* Long values ("2 hours and 5 minutes ago") step down so they wrap to two lines, not three */
+[data-simple-mode] .glance-value-long { font-size: 1.625rem; text-wrap: balance; }
+[data-simple-mode] .glance-sub { font-size: 1.125rem; }
 
 /*
  * A color-less daisyUI `.btn` (the `<.button>` default variant) is nearly
@@ -441,6 +481,26 @@ nav:has([data-nav-tab][data-pending]) [data-nav-tab][aria-current="page"] {
 }
 
 /*
+ * Simple mode's buttons: a step up on top of its larger root type, so they're
+ * easy to hit. Same hierarchy as above (xs < sm < normal), each about 20% taller
+ * with a slightly bigger label. Declared after the sizes above to win ties.
+ */
+@layer utilities {
+  html:has([data-simple-mode]) .btn {
+    --fontsize: 1rem;
+    --size: calc(var(--size-field, 0.25rem) * 12);
+  }
+  html:has([data-simple-mode]) .btn-xs {
+    --fontsize: 0.9375rem;
+    --size: 2.75rem;
+  }
+  html:has([data-simple-mode]) .btn-sm {
+    --fontsize: 1rem;
+    --size: 3rem;
+  }
+}
+
+/*
  * Playful controls — the whole app's buttons, inputs and labels.
  *
  * daisyUI emits `.btn`/`.input`/… in `@layer utilities`, so this block sits in
@@ -589,6 +649,11 @@ nav:has([data-nav-tab][data-pending]) [data-nav-tab][aria-current="page"] {
 .glance-feed { --tint: var(--color-info); }
 .glance-diaper { --tint: var(--color-diaper-pee); }
 .glance-sleep { --tint: var(--color-primary); }
+.glance-device { --tint: var(--color-device); }
+/* The card keeps its own colour whatever the room feels like; only the call-out pill follows the mood */
+.glance-device[data-mood="warning"] .glance-pill { --tint: var(--color-warning); }
+.glance-device[data-mood="success"] .glance-pill { --tint: var(--color-success); }
+.glance-device .glance-pill-warning { --tint: var(--color-warning); }
 .glance-card[data-tone="warning"] { --tint: var(--color-warning); }
 .glance-card[data-tone="success"] { --tint: var(--color-success); }
 
@@ -635,6 +700,45 @@ nav:has([data-nav-tab][data-pending]) [data-nav-tab][aria-current="page"] {
   color: color-mix(in oklab, var(--tint) 55%, var(--color-base-content));
 }
 
+/* Room sensors on Today: little reading tiles and a heartbeat dot while the device is live */
+.device-tile {
+  min-width: 0;
+  border-radius: var(--radius-field);
+  padding: 0.4rem 0.6rem;
+  background: color-mix(in oklab, var(--tint) 14%, var(--color-base-100));
+  border: 1.5px solid color-mix(in oklab, var(--tint) 28%, transparent);
+}
+/* A tile that passes judgement (the air) takes the colour of the verdict */
+.device-tile[data-tone="success"] { --tint: var(--color-success); }
+.device-tile[data-tone="warning"] { --tint: var(--color-warning); }
+.device-tile[data-tone="error"] { --tint: var(--color-error); }
+.device-tile[data-tone] {
+  background: color-mix(in oklab, var(--tint) 24%, var(--color-base-100));
+  border-color: color-mix(in oklab, var(--tint) 60%, transparent);
+}
+.device-tile[data-tone] dd { color: color-mix(in oklab, var(--tint) 65%, var(--color-base-content)); }
+.device-dot {
+  position: relative;
+  flex-shrink: 0;
+  width: 0.55rem;
+  height: 0.55rem;
+  border-radius: 9999px;
+  background: color-mix(in oklab, var(--color-warning) 80%, transparent);
+}
+.device-dot-live { background: var(--color-success); }
+.device-dot-live::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--color-success);
+  animation: device-ping 2s cubic-bezier(0, 0, 0.2, 1) infinite;
+}
+@keyframes device-ping {
+  from { transform: scale(1); opacity: 0.7; }
+  to   { transform: scale(2.8); opacity: 0; }
+}
+
 @keyframes glance-bob {
   from { transform: translateY(0) rotate(-3deg); }
   to   { transform: translateY(-3px) rotate(3deg); }
@@ -655,7 +759,7 @@ body:has(#quick-sheet, #edit-entry-modal) .snooze i {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .glance-pop, .glance-bubble { animation: none; }
+  .glance-pop, .glance-bubble, .device-dot-live::after { animation: none; }
 }
 
 /*
@@ -782,6 +886,17 @@ body:has(#quick-sheet, #edit-entry-modal) .snooze i {
 [data-kind="measure_height"] .splash-caption,
 [data-kind="measure_both"] .splash-caption,
 [data-kind="diaper_pee"] .splash-caption { color: oklch(26% 0.05 60); background: rgb(255 255 255 / 0.5); text-shadow: none; }
+
+/* A plain confirmation (simple mode): big, solid and readable on any scene */
+.splash-caption.is-plain {
+  font-size: 1.6rem;
+  line-height: 1.15;
+  padding: 0.6rem 1.2rem;
+  border-radius: 1.25rem;
+  color: #fff;
+  background: rgb(0 0 0 / 0.82);
+  text-shadow: none;
+}
 
 .splash-bit {
   position: absolute;

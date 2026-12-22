@@ -1,7 +1,7 @@
 defmodule TryggWeb.DashboardLive do
   use TryggWeb, :live_view
 
-  alias Trygg.{Families, Growth, Log, Notices, Push, Reports, Wrapped}
+  alias Trygg.{Devices, Families, Growth, Log, Notices, Push, Reports, Wrapped}
   alias Trygg.Accounts.Scope
   alias Trygg.Families.Child
   alias Trygg.Log.Entry
@@ -11,6 +11,9 @@ defmodule TryggWeb.DashboardLive do
   alias TryggWeb.{Loading, RemoteUpdate}
 
   @recent_limit 20
+  # A `:simple` member's Today: the bottle, the diaper and (if the child tracks
+  # it) sleep, and the last few bottles.
+  @simple_recent_limit 5
   @tick_ms 60_000
   @nudge_minutes [-5, -15, -30]
   @note_suggestions ["Peaceful", "Restless", "Short one", "Woke a lot"]
@@ -29,6 +32,7 @@ defmodule TryggWeb.DashboardLive do
     if connected?(socket) do
       Process.send_after(self(), :tick, @tick_ms)
       Trygg.Accounts.subscribe_user(socket.assigns.current_scope.user.id)
+      Devices.subscribe(socket.assigns.current_child.family_id)
     end
 
     scope = socket.assigns.current_scope
@@ -38,6 +42,8 @@ defmodule TryggWeb.DashboardLive do
       socket
       |> assign(:unit_system, scope.user.unit_system)
       |> assign(:can_write, child.role in [:owner, :caregiver])
+      |> assign(:simple?, child.role == :simple)
+      |> assign(:simple_recent_limit, @simple_recent_limit)
       |> assign(:sheet, nil)
       |> assign(:sheet_form, nil)
       |> assign(:editing, nil)
@@ -50,6 +56,8 @@ defmodule TryggWeb.DashboardLive do
       |> assign(summary: nil, outlook: nil, weight_reminder: nil, rhythm_center: nil)
       |> assign(:wrapped, nil)
       |> assign(:entries_empty?, false)
+      |> assign(:devices, [])
+      |> assign(:pinned, MapSet.new())
       |> stream(:entries, [])
       |> allow_upload(:photo,
         accept: Log.photo_accept(),
@@ -93,7 +101,7 @@ defmodule TryggWeb.DashboardLive do
 
   @impl true
   def handle_info({:log, action, entry}, socket),
-    do: {:noreply, socket |> refresh() |> RemoteUpdate.flash_home(entry, action)}
+    do: {:noreply, socket |> refresh() |> flash_remote(entry, action)}
 
   def handle_info({:growth, _action, _measurement}, socket),
     do: {:noreply, refresh_summary(socket)}
@@ -127,6 +135,20 @@ defmodule TryggWeb.DashboardLive do
     {:noreply, resync_membership(socket)}
   end
 
+  # Room sensors: the family's few devices live in one list. A reading flashes
+  # the pinned device's card, so a change on screen is easy to spot.
+  def handle_info({:device_reading, device, _reading}, socket) do
+    {:noreply,
+     socket
+     |> put_device(device)
+     |> RemoteUpdate.flash_device(device)}
+  end
+
+  def handle_info({:device_changed, device}, socket), do: {:noreply, put_device(socket, device)}
+
+  def handle_info({:device_deleted, id}, socket),
+    do: {:noreply, update(socket, :devices, &Enum.reject(&1, fn d -> d.id == id end))}
+
   def handle_info({:user_updated, user}, socket) do
     scope = %{socket.assigns.current_scope | user: user}
 
@@ -147,6 +169,10 @@ defmodule TryggWeb.DashboardLive do
 
   def handle_info(_msg, socket), do: {:noreply, socket}
 
+  # A change from elsewhere pulses its card, except in simple mode, which stays still.
+  defp flash_remote(%{assigns: %{simple?: true}} = socket, _entry, _action), do: socket
+  defp flash_remote(socket, entry, action), do: RemoteUpdate.flash_home(socket, entry, action)
+
   # Re-check the caller's role after a membership change: bounce them home if
   # they've lost access, otherwise fold the fresh role onto the socket so
   # write controls appear/disappear immediately.
@@ -164,6 +190,7 @@ defmodule TryggWeb.DashboardLive do
         child = %{child | role: role}
 
         can_write = role in [:owner, :caregiver]
+        simple? = role == :simple
 
         socket =
           socket
@@ -172,10 +199,17 @@ defmodule TryggWeb.DashboardLive do
           |> assign(:current_child, child)
           |> assign(:current_scope, Scope.put_child(scope, child, role))
 
-        if can_write do
-          socket
-        else
-          assign(socket, editing: nil, edit_form: nil)
+        cond do
+          # Moved into or out of simple mode: a different screen with a
+          # different recent list, so start it afresh.
+          simple? != socket.assigns.simple? ->
+            push_navigate(socket, to: ~p"/c/#{child}")
+
+          can_write ->
+            socket
+
+          true ->
+            assign(socket, editing: nil, edit_form: nil)
         end
     end
   end
@@ -186,8 +220,25 @@ defmodule TryggWeb.DashboardLive do
   def handle_event("start_sleep", _params, socket) do
     socket =
       case Log.start_timer(socket.assigns.current_scope, socket.assigns.current_child, :sleep) do
-        {:ok, _} -> splash(socket, "sleep_start")
+        {:ok, entry} -> logged(socket, entry, "sleep_start")
         _ -> socket
+      end
+
+    {:noreply, socket}
+  end
+
+  # Simple mode's wake-up: stops the running sleep as of now, no sheet.
+  def handle_event("stop_sleep", _params, socket) do
+    socket =
+      case Log.running(socket.assigns.summary, :sleep) do
+        %Entry{} = nap ->
+          case Log.stop_timer(socket.assigns.current_scope, nap) do
+            {:ok, entry} -> logged(socket, entry, "sleep_stop")
+            _ -> put_flash(socket, :error, "Hmm, that didn't save — try again.")
+          end
+
+        nil ->
+          socket
       end
 
     {:noreply, socket}
@@ -289,27 +340,6 @@ defmodule TryggWeb.DashboardLive do
     {:noreply, assign(socket, :sheet_form, to_form(params, as: :entry))}
   end
 
-  # Backs every quick time chip in the "Log from earlier" sheets (sleep,
-  # bottle, diaper) — `field` is whichever datetime-local input the chip row
-  # sits above, so one handler covers all of them consistently.
-  def handle_event("nudge_time", %{"field" => field, "by" => by}, socket) do
-    at = DateTime.add(now(), String.to_integer(by) * 60, :second)
-    local = Child.to_local_input(socket.assigns.current_child, at)
-
-    params =
-      socket
-      |> current_sheet_params()
-      |> Map.put(field, local)
-
-    {:noreply,
-     assign(socket, :sheet_form, to_form(params, as: sheet_form_as(socket.assigns.sheet)))}
-  end
-
-  def handle_event("set_note", %{"text" => text}, socket) do
-    params = Map.put(current_sheet_params(socket), "note", text)
-    {:noreply, assign(socket, :sheet_form, to_form(params, as: :sleep))}
-  end
-
   def handle_event("save_sleep", %{"sleep" => params}, socket) do
     {:noreply, save_sleep(socket, socket.assigns.sheet, params)}
   end
@@ -335,28 +365,13 @@ defmodule TryggWeb.DashboardLive do
 
   def handle_event("open_sheet", %{"kind" => "layout"}, socket) do
     types = Enum.map(socket.assigns.current_child.tracked_types, &to_string/1)
+    devices = socket.assigns.pinned |> Enum.map(&to_string/1)
 
     {:noreply,
-     assign(socket, sheet: :layout, sheet_form: layout_form(layout_order(types), types))}
-  end
-
-  # Ticking a tracker keeps the form in step with the page, so the move
-  # buttons (which carry no form data) act on what's currently shown.
-  def handle_event("layout_change", %{"layout" => params}, socket) do
-    order = layout_order(List.wrap(params["order"]))
-    {:noreply, assign(socket, :sheet_form, layout_form(order, checked_types(params)))}
-  end
-
-  def handle_event("move_layout", %{"type" => type, "dir" => dir}, socket) do
-    %{"order" => order, "tracked_types" => checked} = socket.assigns.sheet_form.params
-    {:noreply, assign(socket, :sheet_form, layout_form(move_type(order, type, dir), checked))}
-  end
-
-  # A drag in the Customize sheet drops with the whole new order (see the
-  # `LayoutReorder` hook); the up/down buttons stay for everyone who can't drag.
-  def handle_event("set_layout_order", %{"order" => order}, socket) when is_list(order) do
-    %{"tracked_types" => checked} = socket.assigns.sheet_form.params
-    {:noreply, assign(socket, :sheet_form, layout_form(layout_order(order), checked))}
+     assign(socket,
+       sheet: :layout,
+       sheet_form: layout_form(layout_order(types), types, devices)
+     )}
   end
 
   def handle_event("open_sheet", %{"kind" => "bottle"}, socket) do
@@ -380,6 +395,23 @@ defmodule TryggWeb.DashboardLive do
       |> assign(sheet: :bottle, sheet_form: form)
 
     {:noreply, socket}
+  end
+
+  # Simple mode's bottle: just an amount, seeded from the last feed. What the
+  # last bottle held carries over unseen, and the time is always now.
+  def handle_event("open_sheet", %{"kind" => "bottle_simple"}, socket) do
+    last = socket.assigns.summary.last_feeding
+
+    form =
+      to_form(
+        %{
+          "bottle_contents" => last_bottle_contents(last),
+          "amount" => trim(last_bottle_amount(last, socket.assigns.unit_system))
+        },
+        as: :entry
+      )
+
+    {:noreply, assign(socket, sheet: :bottle_simple, sheet_form: form)}
   end
 
   def handle_event("open_sheet", %{"kind" => "sleep_start"}, socket) do
@@ -441,6 +473,7 @@ defmodule TryggWeb.DashboardLive do
   def handle_event("save_layout", %{"layout" => params}, socket) do
     order = layout_order(List.wrap(params["order"]))
     checked = checked_types(params)
+    devices = checked_devices(params)
 
     # The submitted order is the new Home order; unticked trackers drop out of it
     wanted =
@@ -456,17 +489,27 @@ defmodule TryggWeb.DashboardLive do
            wanted
          ) do
       {:ok, child} ->
+        # The pinned devices are this user's own, not the child's: pinning one leaves
+        # everyone else's Today as it was.
+        Devices.set_today_devices(socket.assigns.current_scope, child.family_id, devices)
+
         {:noreply,
          socket
          |> assign(:current_child, child)
          |> assign(sheet: nil, sheet_form: nil)
+         |> refresh_devices()
          |> refresh()}
 
       {:error, _changeset} ->
         {:noreply,
          assign(socket,
            sheet_form:
-             layout_form(order, checked, tracked_types: {"pick at least one thing to track", []})
+             layout_form(
+               order,
+               checked,
+               devices,
+               tracked_types: {"pick at least one thing to track", []}
+             )
          )}
     end
   end
@@ -533,19 +576,6 @@ defmodule TryggWeb.DashboardLive do
     {:noreply, UndoDelete.restore(socket, entry, &Log.restore_entry(scope, &1))}
   end
 
-  def handle_event("bump_amount", %{"by" => by}, socket) do
-    step = parse_number(by) || 0
-    current = parse_number(current_sheet_params(socket)["amount"]) || 0
-    new_amount = trim(max(current + step, 0) * 1.0)
-    params = Map.put(current_sheet_params(socket), "amount", new_amount)
-    {:noreply, assign(socket, :sheet_form, to_form(params, as: :entry))}
-  end
-
-  def handle_event("reset_amount", _params, socket) do
-    params = Map.put(current_sheet_params(socket), "amount", trim(0.0))
-    {:noreply, assign(socket, :sheet_form, to_form(params, as: :entry))}
-  end
-
   def handle_event("save_sheet", %{"entry" => params}, socket) do
     units = socket.assigns.unit_system
     child = socket.assigns.current_child
@@ -572,6 +602,22 @@ defmodule TryggWeb.DashboardLive do
             consume_photo(socket)
           )
         )
+      end
+
+    {:noreply, settle_feed(socket, result)}
+  end
+
+  def handle_event("save_bottle_now", %{"entry" => params}, socket) do
+    units = socket.assigns.unit_system
+    ml = Units.from_display(parse_number(params["amount"]) || 0, :volume, units)
+
+    result =
+      if ml > 0 do
+        Log.create_entry(socket.assigns.current_scope, socket.assigns.current_child, :feeding, %{
+          "data" => %{"bottle_contents" => params["bottle_contents"], "amount_ml" => ml}
+        })
+      else
+        {:error, :no_amount}
       end
 
     {:noreply, settle_feed(socket, result)}
@@ -617,12 +663,12 @@ defmodule TryggWeb.DashboardLive do
   defp settle_diaper(socket, {:error, _}),
     do: put_flash(socket, :error, "Hmm, that didn't save — try again.")
 
-  defp settle_feed(socket, {:ok, _}),
+  defp settle_feed(socket, {:ok, entry}),
     do:
       socket
       |> assign(sheet: nil, sheet_form: nil)
       |> put_flash(:info, "Saved.")
-      |> splash("bottle")
+      |> logged(entry, "bottle")
 
   defp settle_feed(socket, {:error, :future}),
     do: put_flash(socket, :error, "That's in the future — pick an earlier time.")
@@ -796,7 +842,7 @@ defmodule TryggWeb.DashboardLive do
       })
 
     case result do
-      {:ok, _} -> socket |> put_flash(:info, "Saved.") |> splash("diaper_#{kind}")
+      {:ok, entry} -> socket |> put_flash(:info, "Saved.") |> logged(entry, "diaper_#{kind}")
       _ -> put_flash(socket, :error, "Hmm, that didn't save — try again.")
     end
   end
@@ -806,6 +852,20 @@ defmodule TryggWeb.DashboardLive do
   # so a fast double tap can't log the same thing twice. Only for the caregiver's
   # own taps: changes from elsewhere pulse instead (`TryggWeb.RemoteUpdate`).
   defp splash(socket, kind), do: push_event(socket, "log-splash", %{kind: kind})
+
+  # Simple mode: the celebration says what was logged in plain words (instead
+  # of a joke caption).
+  defp logged(%{assigns: %{simple?: true}} = socket, %Entry{} = entry, kind),
+    do: push_event(socket, "log-splash", %{kind: kind, label: log_confirmation(entry)})
+
+  defp logged(socket, _entry, kind), do: splash(socket, kind)
+
+  defp log_confirmation(%Entry{type: :diaper} = entry),
+    do: "#{String.capitalize(entry.data["kind"])} logged"
+
+  defp log_confirmation(%Entry{type: :sleep, ended_at: nil}), do: "Fell asleep"
+  defp log_confirmation(%Entry{type: :sleep}), do: "Woke up"
+  defp log_confirmation(%Entry{}), do: "Bottle logged"
 
   defp consume_photo(socket), do: consume_photo(socket, socket.assigns.current_child)
 
@@ -817,15 +877,43 @@ defmodule TryggWeb.DashboardLive do
   defp fetch_home(scope, child) do
     %{
       status: fetch_status(scope, child),
-      entries: recent_tracked(scope, child, @recent_limit)
+      entries: recent_tracked(scope, child, @recent_limit),
+      devices: Devices.list_devices(scope, child.family_id),
+      pinned: Devices.pinned_ids(scope, child.family_id)
     }
   end
 
-  defp apply_home(socket, %{status: status, entries: entries}) do
+  defp apply_home(socket, %{status: status, entries: entries, devices: devices, pinned: pinned}) do
     socket
     |> apply_status(status)
     |> apply_entries(entries)
+    |> assign(devices: devices, pinned: pinned)
   end
+
+  # After this user pinned or unpinned devices: their alerts only load for pinned ones.
+  defp refresh_devices(socket) do
+    scope = socket.assigns.current_scope
+    family_id = socket.assigns.current_child.family_id
+
+    assign(socket,
+      devices: Devices.list_devices(scope, family_id),
+      pinned: Devices.pinned_ids(scope, family_id)
+    )
+  end
+
+  # Replaces the device in the list (devices are ordered by id) or adds it. A
+  # message that only carries the sample or the rename keeps the other half of
+  # what the list already knows.
+  defp put_device(socket, device) do
+    update(socket, :devices, fn devices ->
+      devices
+      |> Enum.reject(&(&1.id == device.id))
+      |> Kernel.++([device])
+      |> Enum.sort_by(& &1.id)
+    end)
+  end
+
+  defp today_devices(devices, pinned), do: Enum.filter(devices, &MapSet.member?(pinned, &1.id))
 
   # The at-a-glance numbers (counts, "slept today", "Xm ago") plus the outlook
   # (next nap / next feed / alerts). Recomputed on every minute tick so
@@ -874,7 +962,7 @@ defmodule TryggWeb.DashboardLive do
         %{
           eyebrow: "Asleep",
           since_unix: DateTime.to_unix(e.started_at),
-          detail: "since #{Child.local_clock(child, e.started_at)}",
+          detail: "since #{Child.local_clock(child, e.started_at)}" <> night_feed_note(outlook),
           tone: :success
         }
 
@@ -911,6 +999,16 @@ defmodule TryggWeb.DashboardLive do
         }
     end
   end
+
+  # Overnight: when the first feed is expected, from how long her first stretch
+  # has lately lasted. Nothing before there is enough history, or by day.
+  defp night_feed_note(%{prediction: %{state: :asleep, night: %{next_feed: %{} = feed}}}) do
+    if feed.in_seconds < -60,
+      do: " · feed any time now",
+      else: " · feed ≈ #{feed.label}"
+  end
+
+  defp night_feed_note(_outlook), do: ""
 
   defp awake_next_nap(%{prediction: %{state: :awake, next_nap: %{} = nap}}), do: nap
   defp awake_next_nap(_), do: nil
@@ -985,6 +1083,9 @@ defmodule TryggWeb.DashboardLive do
 
   # Recent activity limited to what this child's Home tracks, so a hidden
   # tracker's old entries don't linger in the list.
+  defp recent_tracked(scope, %Child{role: :simple} = child, _limit),
+    do: Log.list_entries(scope, child, limit: @simple_recent_limit, type: :feeding)
+
   defp recent_tracked(scope, child, limit),
     do: Log.list_entries(scope, child, limit: limit, types: child.tracked_types)
 
@@ -994,25 +1095,25 @@ defmodule TryggWeb.DashboardLive do
     |> stream(:entries, entries, reset: true)
   end
 
-  defp current_sheet_params(%{assigns: %{sheet_form: %{params: params}}}) when is_map(params),
-    do: params
-
-  defp current_sheet_params(_socket), do: %{}
-
-  # The sleep sheets submit as `sleep` params, everything else as `entry`.
   # Someone else rearranged Home while this device has the Customize sheet open:
   # show the arrangement that is now live, so saving can't quietly undo it.
   defp resync_layout_sheet(%{assigns: %{sheet: :layout}} = socket, previous, current)
        when previous != current do
     types = Enum.map(current, &to_string/1)
-    assign(socket, :sheet_form, layout_form(layout_order(types), types))
+    devices = List.wrap(socket.assigns.sheet_form.params["devices"])
+    assign(socket, :sheet_form, layout_form(layout_order(types), types, devices))
   end
 
   defp resync_layout_sheet(socket, _previous, _current), do: socket
 
   # `order` is every tracker in display order, `checked` the ones switched on.
-  defp layout_form(order, checked, errors \\ []),
-    do: to_form(%{"order" => order, "tracked_types" => checked}, as: :layout, errors: errors)
+  # `devices` are the ids of the room sensors pinned to Today.
+  defp layout_form(order, checked, devices, errors \\ []),
+    do:
+      to_form(%{"order" => order, "tracked_types" => checked, "devices" => devices},
+        as: :layout,
+        errors: errors
+      )
 
   # Valid, unique tracker names in the given order, with any missing ones
   # appended so every tracker always has a row.
@@ -1024,18 +1125,8 @@ defmodule TryggWeb.DashboardLive do
   defp checked_types(params),
     do: params["tracked_types"] |> List.wrap() |> Enum.reject(&(&1 == ""))
 
-  defp move_type(order, type, dir) do
-    case Enum.find_index(order, &(&1 == type)) do
-      nil -> order
-      i -> swap(order, i, if(dir == "up", do: i - 1, else: i + 1))
-    end
-  end
-
-  defp swap(order, i, j) when i < 0 or j < 0 or j >= length(order), do: order
-
-  defp swap(order, i, j) do
-    order |> List.replace_at(i, Enum.at(order, j)) |> List.replace_at(j, Enum.at(order, i))
-  end
+  defp checked_devices(params),
+    do: params["devices"] |> List.wrap() |> Enum.reject(&(&1 == ""))
 
   defp tracker_label(name),
     do:
@@ -1043,14 +1134,11 @@ defmodule TryggWeb.DashboardLive do
         to_string(type) == name && label
       end)
 
-  defp sheet_form_as(sheet) when sheet in [:sleep_stop, :sleep_start, :sleep_past], do: :sleep
-  defp sheet_form_as(:breastfeeding_stop), do: :breastfeeding
-  defp sheet_form_as(_sheet), do: :entry
-
   # Accessible name of each sheet — the same words as its on-screen heading.
   defp sheet_label(:earlier), do: "Log from earlier"
   defp sheet_label(:layout), do: "Customize Today"
   defp sheet_label(:bottle), do: "Log a bottle"
+  defp sheet_label(:bottle_simple), do: "Log a bottle"
   defp sheet_label(:sleep_stop), do: "How did they sleep?"
   defp sheet_label(:sleep_start), do: "When did they fall asleep?"
   defp sheet_label(:sleep_past), do: "Add a sleep from earlier"
@@ -1103,6 +1191,79 @@ defmodule TryggWeb.DashboardLive do
     """
   end
 
+  # Simple mode (`:simple` members): Today with just the bottle, diaper and sleep
+  # cards, each logging as it happens, and the last few entries to read. No
+  # alerts, devices, customizing, back-dating, editing or links to other pages.
+  def render(%{simple?: true} = assigns) do
+    ~H"""
+    <Layouts.app
+      flash={@flash}
+      current_scope={@current_scope}
+      current_child={@current_child}
+      current_tab={:home}
+      title={@current_child.name}
+      subtitle={Child.caption(@current_child)}
+      children={@children}
+    >
+      <.pull_to_refresh />
+
+      <.loadable id="home-status" loaded={@loaded?} failed={@load_failed?}>
+        <:skeleton>
+          <.home_status_skeleton types={simple_types(@current_child)} footer={false} />
+        </:skeleton>
+        <section id="glance-cards" class="space-y-3">
+          <.glance
+            :for={{type, i} <- Enum.with_index(simple_types(@current_child))}
+            type={type}
+            index={i}
+            summary={@summary}
+            outlook={@outlook}
+            current_child={@current_child}
+            unit_system={@unit_system}
+            can_write={false}
+            simple?
+          />
+        </section>
+      </.loadable>
+
+      <div class="mt-8 border-b border-base-300 pb-2">
+        <h2 class="font-semibold">Recent bottles</h2>
+      </div>
+
+      <.loadable id="home-recent" loaded={@loaded?} failed={@load_failed?} retry={false}>
+        <:skeleton><.entry_rows_skeleton count={@simple_recent_limit} /></:skeleton>
+        <p :if={@entries_empty?} class="opacity-70 text-sm py-6 text-center">
+          No bottles yet.
+        </p>
+
+        <div id="entries" phx-update="stream" class="divide-y divide-base-300">
+          <div
+            :for={{dom_id, entry} <- @streams.entries}
+            id={dom_id}
+            class="flex items-baseline justify-between gap-3 py-3"
+          >
+            <span class="text-lg font-semibold tabular-nums">
+              {Units.format(entry.data["amount_ml"], :volume, @unit_system)}
+            </span>
+            <span class="text-lg font-semibold tabular-nums whitespace-nowrap">
+              {bottle_time(entry.started_at, @current_child.timezone)}
+            </span>
+          </div>
+        </div>
+      </.loadable>
+
+      <.sheet
+        :if={@sheet}
+        kind={@sheet}
+        form={@sheet_form}
+        unit_system={@unit_system}
+        photo_upload={@uploads.photo}
+        timezone={@current_child.timezone}
+      />
+    </Layouts.app>
+    """
+  end
+
   def render(assigns) do
     ~H"""
     <Layouts.app
@@ -1130,23 +1291,7 @@ defmodule TryggWeb.DashboardLive do
         data-tracked-types={Enum.join(@current_child.tracked_types, ",")}
       />
 
-      <%!-- Pull-to-refresh: a standalone PWA has no native pull-to-refresh, so
-           this inert sentinel's `PullToRefresh` hook drives the gesture on
-           <main> and pushes `refresh`. --%>
-      <div id="pull-to-refresh" phx-hook="PullToRefresh" class="contents">
-        <div
-          data-ptr-indicator
-          class="pointer-events-none fixed inset-x-0 top-[env(safe-area-inset-top)] z-40 -mt-9 flex justify-center opacity-0"
-          aria-hidden="true"
-        >
-          <span
-            data-ptr-spinner
-            class="mt-2 flex size-8 items-center justify-center rounded-full border border-base-300 bg-base-100 text-base-content/70 shadow-sm"
-          >
-            <.icon name="hero-arrow-path" class="size-4" />
-          </span>
-        </div>
-      </div>
+      <.pull_to_refresh />
 
       <%!-- Status and quick actions on the left, the recent log beside them
            once there is room (stacked on phones). --%>
@@ -1261,6 +1406,23 @@ defmodule TryggWeb.DashboardLive do
                 current_child={@current_child}
                 unit_system={@unit_system}
                 can_write={@can_write}
+              />
+            </section>
+
+            <%!-- Room sensors pinned to Today (Customize, or Devices in the menu).
+               They update as readings arrive. --%>
+            <section
+              :if={today_devices(@devices, @pinned) != []}
+              id="today-devices"
+              class="mt-3 space-y-3"
+            >
+              <.device_widget
+                :for={{device, i} <- Enum.with_index(today_devices(@devices, @pinned))}
+                device={device}
+                unit_system={@unit_system}
+                navigate={~p"/c/#{@current_child}/devices/#{device.id}"}
+                index={length(@current_child.tracked_types) + i}
+                now={@now_tick}
               />
             </section>
 
@@ -1379,6 +1541,8 @@ defmodule TryggWeb.DashboardLive do
         photo_upload={@uploads.photo}
         vitamin_d_prompt?={vitamin_d_prompt?(@current_child, @summary)}
         tracked_types={@current_child.tracked_types}
+        devices={@devices}
+        timezone={@current_child.timezone}
       />
 
       <.edit_modal
@@ -1395,6 +1559,28 @@ defmodule TryggWeb.DashboardLive do
   end
 
   ## Small render components ---------------------------------------------
+
+  # Pull-to-refresh: a standalone PWA has no native pull-to-refresh, so this
+  # inert sentinel's `PullToRefresh` hook drives the gesture on <main> and
+  # pushes `refresh`.
+  defp pull_to_refresh(assigns) do
+    ~H"""
+    <div id="pull-to-refresh" phx-hook="PullToRefresh" class="contents">
+      <div
+        data-ptr-indicator
+        class="pointer-events-none fixed inset-x-0 top-[env(safe-area-inset-top)] z-40 -mt-9 flex justify-center opacity-0"
+        aria-hidden="true"
+      >
+        <span
+          data-ptr-spinner
+          class="mt-2 flex size-8 items-center justify-center rounded-full border border-base-300 bg-base-100 text-base-content/70 shadow-sm"
+        >
+          <.icon name="hero-arrow-path" class="size-4" />
+        </span>
+      </div>
+    </div>
+    """
+  end
 
   attr :type, :atom, required: true, values: [:sleep, :breastfeeding]
   attr :edit_start?, :boolean, default: false
@@ -1436,6 +1622,7 @@ defmodule TryggWeb.DashboardLive do
   attr :current_child, :map, required: true
   attr :unit_system, :atom, required: true
   attr :can_write, :boolean, required: true
+  attr :simple?, :boolean, default: false, doc: "simple mode: log the bottle with just an amount"
 
   # One at-a-glance card with its log buttons. Home renders these in the order
   # of the child's `tracked_types`, which is how caregivers arrange Home.
@@ -1446,20 +1633,25 @@ defmodule TryggWeb.DashboardLive do
         index={@index}
         emoji="🍼"
         label="Feeding"
+        show_label={not @simple?}
         category="feed"
-        tone={feed_tone(@outlook)}
-        value={feed_value(@summary.last_feeding, @outlook)}
-        sub={feed_sub(@summary.last_feeding, @outlook, @unit_system)}
-        status={feed_status(@summary.last_feeding, @outlook)}
-        today={feed_today(@summary.today, @unit_system)}
+        tone={if @simple?, do: "base", else: feed_tone(@outlook)}
+        value={
+          if @simple?,
+            do: simple_feed_value(@summary.last_feeding),
+            else: feed_value(@summary.last_feeding, @outlook)
+        }
+        sub={if @simple?, do: nil, else: feed_sub(@summary.last_feeding, @outlook, @unit_system)}
+        status={if @simple?, do: nil, else: feed_status(@summary.last_feeding, @outlook)}
+        today={if @simple?, do: nil, else: feed_today(@summary.today, @unit_system)}
       >
-        <:actions :if={@can_write}>
+        <:actions :if={@can_write or @simple?}>
           <.button
             id="log-bottle"
             type="button"
             variant="info"
             phx-click="open_sheet"
-            phx-value-kind="bottle"
+            phx-value-kind={if @simple?, do: "bottle_simple", else: "bottle"}
             class="w-full"
           >
             <.icon name="hero-beaker" class="size-5" /> Log a bottle
@@ -1477,22 +1669,83 @@ defmodule TryggWeb.DashboardLive do
         index={@index}
         emoji={last_diaper_emoji(@summary.last_diaper)}
         label="Diaper"
+        show_label={not @simple?}
         category="diaper"
-        tone={diaper_tone(@outlook)}
-        value={relative_time(time_of(@summary.last_diaper))}
-        sub={diaper_sub(@summary.last_diaper)}
-        status={diaper_status(@outlook)}
-        today={diaper_today(@summary.today)}
+        tone={if @simple?, do: "base", else: diaper_tone(@outlook)}
+        value={
+          if @simple?,
+            do: plain_time_ago(time_of(@summary.last_diaper)),
+            else: relative_time(time_of(@summary.last_diaper))
+        }
+        sub={
+          if @simple?,
+            do: simple_diaper_sub(@summary.last_diaper),
+            else: diaper_sub(@summary.last_diaper, @summary.last_poo)
+        }
+        status={if @simple?, do: nil, else: diaper_status(@outlook)}
+        today={if @simple?, do: nil, else: diaper_today(@summary.today)}
       >
-        <:actions :if={@can_write}>
-          <div id="log-diaper" class="grid grid-cols-3 gap-2">
+        <:actions :if={@can_write or @simple?}>
+          <div
+            id="log-diaper"
+            class={["grid gap-2", if(@simple?, do: "grid-cols-2", else: "grid-cols-3")]}
+          >
             <.action_btn
-              :for={{emoji, value, label} <- diaper_choices()}
+              :for={{emoji, value, label} <- diaper_buttons(@simple?)}
               kind={"diaper_#{value}"}
               label={label}
               emoji={emoji}
               color_class={diaper_color_class(value)}
+              large={@simple?}
             />
+          </div>
+        </:actions>
+      </.glance_card>
+    </div>
+    """
+  end
+
+  # Simple mode's sleep card: whether they're asleep or awake, said as loudly as
+  # it can be (asleep is green with a drifting Zzz), for how long, and a pair of
+  # buttons: Fell asleep and Woke up, with the one that doesn't apply disabled. No timer, next-nap guess, total or clock time.
+  defp glance(%{type: :sleep, simple?: true} = assigns) do
+    ~H"""
+    <div id="glance-sleep">
+      <.glance_card
+        index={@index}
+        emoji={sleep_emoji(@summary)}
+        snooze={sleeping?(@summary)}
+        label="Sleep"
+        show_label={false}
+        category="sleep"
+        tone={if sleeping?(@summary), do: "success", else: "base"}
+        value={if sleeping?(@summary), do: "Asleep", else: "Awake"}
+        sub={simple_sleep_sub(@summary)}
+      >
+        <:actions>
+          <div id="log-sleep-buttons" class="grid grid-cols-2 gap-2">
+            <.button
+              id="log-sleep"
+              type="button"
+              variant="primary"
+              phx-click="start_sleep"
+              data-splash-lock
+              disabled={sleeping?(@summary)}
+              class="gap-1.5 px-1"
+            >
+              <span aria-hidden="true">😴</span> Fell asleep
+            </.button>
+            <.button
+              id="stop-sleep"
+              type="button"
+              variant="primary"
+              phx-click="stop_sleep"
+              data-splash-lock
+              disabled={not sleeping?(@summary)}
+              class="gap-1.5 px-1"
+            >
+              <span aria-hidden="true">☀️</span> Woke up
+            </.button>
           </div>
         </:actions>
       </.glance_card>
@@ -1592,6 +1845,7 @@ defmodule TryggWeb.DashboardLive do
   attr :label, :string, required: true
   attr :emoji, :string, required: true
   attr :color_class, :string, required: true
+  attr :large, :boolean, default: false
 
   defp action_btn(assigns) do
     ~H"""
@@ -1603,7 +1857,7 @@ defmodule TryggWeb.DashboardLive do
       class={["gap-1.5 px-1", @color_class]}
     >
       <span class="whitespace-nowrap text-xl leading-none" aria-hidden="true">{@emoji}</span>
-      <span class="text-sm font-bold">{@label}</span>
+      <span class={["font-bold", if(@large, do: "text-base", else: "text-sm")]}>{@label}</span>
     </.button>
     """
   end
@@ -1621,9 +1875,14 @@ defmodule TryggWeb.DashboardLive do
   attr :photo_upload, :any, required: true
   attr :vitamin_d_prompt?, :boolean, default: false
   attr :tracked_types, :list, default: [:feeding, :diaper, :sleep]
+  attr :devices, :list, default: [], doc: "the family's room sensors, for the Customize sheet"
+  attr :timezone, :string, required: true
 
   defp sheet(assigns) do
-    assigns = assign(assigns, :unit, Units.unit_label(:volume, assigns.unit_system))
+    assigns =
+      assigns
+      |> assign(:unit, Units.unit_label(:volume, assigns.unit_system))
+      |> assign(:controls, sheet_controls(assigns.timezone))
 
     ~H"""
     <.sheet_frame id="quick-sheet" close="close_sheet" label={sheet_label(@kind)} modal_back>
@@ -1677,7 +1936,12 @@ defmodule TryggWeb.DashboardLive do
             </.button>
           </div>
           <div class="pt-4">
-            <.button type="button" variant="ghost" class="w-full" phx-click="close_sheet">
+            <.button
+              type="button"
+              variant="ghost"
+              class="w-full"
+              phx-click={close_sheet("close_sheet", "quick-sheet")}
+            >
               Cancel
             </.button>
           </div>
@@ -1685,13 +1949,13 @@ defmodule TryggWeb.DashboardLive do
           <h3 class="font-semibold text-lg mb-1">Customize Today</h3>
           <p class="text-sm opacity-70 mb-4">
             Choose what to track and put it in the order you like. Everyone caring for this child
-            sees the same Today screen. Hidden entries stay in the full log and reports.
+            sees the same cards. Hidden entries stay in the full log and reports. Room
+            sensors you tick show up below the cards, on your Today only.
           </p>
           <.form
             for={@form}
             id="layout-form"
             phx-hook="LayoutReorder"
-            phx-change="layout_change"
             phx-submit="save_layout"
             class="space-y-2"
           >
@@ -1730,9 +1994,7 @@ defmodule TryggWeb.DashboardLive do
                 variant="ghost"
                 size="sm"
                 class="btn-circle"
-                phx-click="move_layout"
-                phx-value-type={type}
-                phx-value-dir="up"
+                data-move="up"
                 disabled={i == 0}
                 aria-label={"Move #{tracker_label(type)} up"}
               >
@@ -1744,14 +2006,31 @@ defmodule TryggWeb.DashboardLive do
                 variant="ghost"
                 size="sm"
                 class="btn-circle"
-                phx-click="move_layout"
-                phx-value-type={type}
-                phx-value-dir="down"
+                data-move="down"
                 disabled={i == length(order) - 1}
                 aria-label={"Move #{tracker_label(type)} down"}
               >
                 <.icon name="hero-chevron-down" class="size-5" />
               </.button>
+            </div>
+            <div :if={@devices != []} id="layout-devices" class="pt-2">
+              <input type="hidden" name="layout[devices][]" value="" />
+              <h4 class="mb-1 text-sm font-semibold">Room sensors</h4>
+              <label
+                :for={device <- @devices}
+                id={"layout-device-row-#{device.id}"}
+                class="flex min-h-12 items-center gap-3 rounded-box bg-base-200/60 px-3 py-3"
+              >
+                <input
+                  type="checkbox"
+                  id={"layout-device-#{device.id}"}
+                  name="layout[devices][]"
+                  value={device.id}
+                  checked={to_string(device.id) in List.wrap(@form.params["devices"])}
+                  class="checkbox checkbox-sm"
+                />
+                <span class="font-medium">{Trygg.Devices.Device.label(device)}</span>
+              </label>
             </div>
             <p
               :for={{msg, _opts} <- @form[:tracked_types].errors}
@@ -1771,69 +2050,9 @@ defmodule TryggWeb.DashboardLive do
             phx-change="sheet_change"
             phx-submit="save_sheet"
             class="space-y-4"
+            {@controls}
           >
-            <div>
-              <div class="flex items-center justify-center gap-4">
-                <.button
-                  type="button"
-                  variant="outline"
-                  class="btn-circle"
-                  phx-click="bump_amount"
-                  phx-value-by={-fine_step(@unit_system)}
-                  aria-label={"Decrease by #{trim(fine_step(@unit_system) * 1.0)} #{@unit}"}
-                >
-                  <.icon name="hero-minus" class="size-4" />
-                </.button>
-
-                <div class="flex items-baseline gap-1">
-                  <input
-                    type="number"
-                    inputmode="decimal"
-                    step="any"
-                    min="0"
-                    name="entry[amount]"
-                    id="bottle-amount"
-                    value={@form.params["amount"]}
-                    aria-label={"Amount in #{@unit}"}
-                    class="w-24 rounded-field bg-transparent py-1 text-center text-3xl font-bold tracking-tight tabular-nums outline-none focus-visible:bg-base-200 focus-visible:ring-2 focus-visible:ring-primary [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-                  />
-                  <span class="text-base font-normal opacity-70">{@unit}</span>
-                </div>
-
-                <.button
-                  type="button"
-                  variant="outline"
-                  class="btn-circle"
-                  phx-click="bump_amount"
-                  phx-value-by={fine_step(@unit_system)}
-                  aria-label={"Increase by #{trim(fine_step(@unit_system) * 1.0)} #{@unit}"}
-                >
-                  <.icon name="hero-plus" class="size-4" />
-                </.button>
-              </div>
-
-              <div class="flex gap-2 justify-center mt-2 flex-wrap">
-                <.button
-                  :for={step <- preset_steps(@unit_system)}
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  phx-click="bump_amount"
-                  phx-value-by={step}
-                >
-                  +{step}
-                </.button>
-                <.button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  id="bottle-reset"
-                  phx-click="reset_amount"
-                >
-                  Reset
-                </.button>
-              </div>
-            </div>
+            <.amount_stepper amount={@form.params["amount"]} unit_system={@unit_system} unit={@unit} />
 
             <select
               name="entry[bottle_contents]"
@@ -1859,6 +2078,7 @@ defmodule TryggWeb.DashboardLive do
             <input
               type="text"
               name="entry[note]"
+              data-client-owned
               value={@form.params["note"]}
               placeholder="Note (optional)"
               aria-label="Note"
@@ -1869,6 +2089,29 @@ defmodule TryggWeb.DashboardLive do
 
             <.sheet_buttons save="Save" uploading?={photo_uploading?(@photo_upload)} />
           </.form>
+        <% :bottle_simple -> %>
+          <h3 class="font-semibold text-lg mb-3">Log a bottle</h3>
+          <.form
+            for={@form}
+            id="simple-bottle-form"
+            phx-change="sheet_change"
+            phx-submit="save_bottle_now"
+            class="space-y-4"
+            {@controls}
+          >
+            <input
+              type="hidden"
+              name="entry[bottle_contents]"
+              value={@form.params["bottle_contents"]}
+            />
+            <.amount_stepper
+              amount={@form.params["amount"]}
+              unit_system={@unit_system}
+              unit={@unit}
+              bare?
+            />
+            <.sheet_buttons save="Save" />
+          </.form>
         <% :sleep_stop -> %>
           <h3 class="font-semibold text-lg mb-3">How did they sleep?</h3>
           <.form
@@ -1877,6 +2120,7 @@ defmodule TryggWeb.DashboardLive do
             phx-change="sheet_change"
             phx-submit="save_sleep"
             class="space-y-4"
+            {@controls}
           >
             <.input field={@form[:ended_at]} type="datetime-local" label="Woke up at" />
             <.note_field form={@form} />
@@ -1897,6 +2141,7 @@ defmodule TryggWeb.DashboardLive do
             phx-change="sheet_change"
             phx-submit="save_sleep"
             class="space-y-4"
+            {@controls}
           >
             <.time_field form={@form} field={:started_at} label="Fell asleep" />
             <.time_field form={@form} field={:ended_at} label="Woke up" />
@@ -1912,6 +2157,7 @@ defmodule TryggWeb.DashboardLive do
             phx-change="sheet_change"
             phx-submit="save_breastfeeding"
             class="space-y-4"
+            {@controls}
           >
             <.input field={@form[:ended_at]} type="datetime-local" label="Finished at" />
             <.breastfeeding_pattern_fieldset form={@form} name="breastfeeding" />
@@ -1930,6 +2176,7 @@ defmodule TryggWeb.DashboardLive do
             phx-change="sheet_change"
             phx-submit="save_diaper"
             class="space-y-4"
+            {@controls}
           >
             <div class="join w-full">
               <input
@@ -1957,6 +2204,83 @@ defmodule TryggWeb.DashboardLive do
     """
   end
 
+  attr :amount, :any, required: true
+  attr :unit_system, :atom, required: true
+  attr :unit, :string, required: true
+
+  attr :bare?, :boolean,
+    default: false,
+    doc: "simple mode: only ± change a number that can't be typed into, no quick chips or Reset"
+
+  # The bottle sheet's amount control: a big editable number with ± and quick
+  # "+N" chips, driven client-side by `SheetControls` (`data-bump`,
+  # `data-amount-reset`) so it's instant on a slow connection.
+  defp amount_stepper(assigns) do
+    ~H"""
+    <div>
+      <div class="flex items-center justify-center gap-4">
+        <.button
+          type="button"
+          variant="outline"
+          class="btn-circle"
+          data-bump={-fine_step(@unit_system)}
+          aria-label={"Decrease by #{trim(fine_step(@unit_system) * 1.0)} #{@unit}"}
+        >
+          <.icon name="hero-minus" class="size-4" />
+        </.button>
+
+        <div class="flex items-baseline gap-1">
+          <input
+            type="number"
+            inputmode="decimal"
+            step="any"
+            min="0"
+            name="entry[amount]"
+            id="bottle-amount"
+            data-client-owned
+            readonly={@bare?}
+            value={@amount}
+            aria-label={"Amount in #{@unit}"}
+            class="w-24 rounded-field bg-transparent py-1 text-center text-3xl font-bold tracking-tight tabular-nums outline-none focus-visible:bg-base-200 focus-visible:ring-2 focus-visible:ring-primary [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+          />
+          <span class="text-base font-normal opacity-70">{@unit}</span>
+        </div>
+
+        <.button
+          type="button"
+          variant="outline"
+          class="btn-circle"
+          data-bump={fine_step(@unit_system)}
+          aria-label={"Increase by #{trim(fine_step(@unit_system) * 1.0)} #{@unit}"}
+        >
+          <.icon name="hero-plus" class="size-4" />
+        </.button>
+      </div>
+
+      <div :if={not @bare?} class="flex gap-2 justify-center mt-2 flex-wrap">
+        <.button
+          :for={step <- preset_steps(@unit_system)}
+          type="button"
+          variant="outline"
+          size="sm"
+          data-bump={step}
+        >
+          +{step}
+        </.button>
+        <.button
+          type="button"
+          variant="ghost"
+          size="sm"
+          id="bottle-reset"
+          data-amount-reset
+        >
+          Reset
+        </.button>
+      </div>
+    </div>
+    """
+  end
+
   attr :form, :any, required: true
 
   defp note_field(assigns) do
@@ -1968,8 +2292,7 @@ defmodule TryggWeb.DashboardLive do
           type="button"
           variant="outline"
           size="sm"
-          phx-click="set_note"
-          phx-value-text={n}
+          data-note-text={n}
         >
           {n}
         </.button>
@@ -1979,6 +2302,7 @@ defmodule TryggWeb.DashboardLive do
         type="text"
         label="Note"
         placeholder="Anything to remember? (optional)"
+        data-client-owned
       />
     </div>
     """
@@ -2000,14 +2324,13 @@ defmodule TryggWeb.DashboardLive do
           type="button"
           variant="outline"
           size="sm"
-          phx-click="nudge_time"
-          phx-value-field={@field}
-          phx-value-by={mins}
+          data-nudge-field={@field}
+          data-nudge-by={mins}
         >
           {label}
         </.button>
       </div>
-      <.input field={@form[@field]} type="datetime-local" label={@label} />
+      <.input field={@form[@field]} type="datetime-local" label={@label} data-client-owned />
     </div>
     """
   end
@@ -2019,12 +2342,46 @@ defmodule TryggWeb.DashboardLive do
     ~H"""
     <div class="flex gap-2 pt-1">
       <.save_button label={@save} uploading?={@uploading?} class="flex-1" />
-      <.button type="button" variant="ghost" phx-click="close_sheet">Cancel</.button>
+      <.button type="button" variant="ghost" phx-click={close_sheet("close_sheet", "quick-sheet")}>
+        Cancel
+      </.button>
     </div>
     """
   end
 
   ## Presentation helpers ----------------------------------------------
+
+  # What `SheetControls` (assets/js/hooks/sheet_controls.js) needs to run the
+  # sheet's chips and steppers without the server: the child's time zone and the
+  # server's clock, so "now" is the instant the server will check against.
+  defp sheet_controls(timezone) do
+    [
+      "phx-hook": "SheetControls",
+      "data-timezone": timezone,
+      "data-server-now": DateTime.to_unix(DateTime.utc_now(), :millisecond)
+    ]
+  end
+
+  # Sleep leads: whether the baby is asleep is what anyone checking in wants
+  # to know first.
+  defp simple_types(child),
+    do: if(Child.tracks?(child, :sleep), do: [:sleep], else: []) ++ [:feeding, :diaper]
+
+  # Simple mode's diaper is wet or dirty: no "mixed" to choose.
+  defp diaper_buttons(true),
+    do: Enum.reject(diaper_choices(), fn {_, kind, _} -> kind == "mixed" end)
+
+  defp diaper_buttons(false), do: diaper_choices()
+
+  # Just the clock for today's bottles; earlier ones say which day.
+  defp bottle_time(%DateTime{} = at, tz) do
+    local = DateTime.shift_zone!(at, tz)
+
+    if Date.compare(DateTime.to_date(local), DateTime.to_date(DateTime.shift_zone!(now(), tz))) ==
+         :eq,
+       do: clock(at, tz),
+       else: stamp(at, tz)
+  end
 
   defp nudge_minutes, do: @nudge_minutes
   defp note_suggestions, do: @note_suggestions
@@ -2094,6 +2451,37 @@ defmodule TryggWeb.DashboardLive do
   # "overdue" or "missed".
   @late_seconds -30 * 60
 
+  # Simple mode's feed card says only when the last feed was: no cluster
+  # call-out, no "next feed" estimate, no running total.
+  defp simple_feed_value(nil), do: "No feeds yet"
+  defp simple_feed_value(%Entry{} = e), do: plain_time_ago(feed_time(e))
+
+  # Simple mode's times in words, never "2m" or "1h 5m": "just now",
+  # "2 minutes ago", "1 hour and 5 minutes ago".
+  defp plain_time_ago(nil), do: "—"
+
+  defp plain_time_ago(%DateTime{} = at) do
+    case DateTime.diff(DateTime.utc_now(), at, :second) do
+      seconds when seconds < 45 -> "just now"
+      seconds -> plain_duration(seconds) <> " ago"
+    end
+  end
+
+  defp plain_duration(seconds) when seconds >= 86_400, do: counted(div(seconds, 86_400), "day")
+
+  defp plain_duration(seconds) when seconds >= 3600 do
+    hours = counted(div(seconds, 3600), "hour")
+
+    case rem(div(seconds, 60), 60) do
+      0 -> hours
+      minutes -> "#{hours} and #{counted(minutes, "minute")}"
+    end
+  end
+
+  defp plain_duration(seconds), do: counted(max(div(seconds, 60), 1), "minute")
+
+  defp counted(n, unit), do: "#{n} #{plural(n, unit)}"
+
   defp feed_value(nil, _outlook), do: "No feeds yet"
 
   defp feed_value(%Entry{} = e, outlook) do
@@ -2149,9 +2537,40 @@ defmodule TryggWeb.DashboardLive do
   defp plural(1, word), do: word
   defp plural(_n, word), do: word <> "s"
 
-  defp diaper_sub(nil), do: "none yet"
-  defp diaper_sub(%Entry{data: %{"kind" => k}}), do: String.capitalize(k)
-  defp diaper_sub(_), do: nil
+  # The value already says when the last diaper was, so the sub line adds what
+  # it was and, when that wasn't a poo, how long ago the last poo was.
+  # Simple mode's diaper card says what the last one was and nothing more: no
+  # "no poo yet" / time since the last poo, no counts.
+  defp simple_diaper_sub(%Entry{data: %{"kind" => kind}}) when is_binary(kind),
+    do: String.capitalize(kind)
+
+  defp simple_diaper_sub(%Entry{}), do: nil
+  defp simple_diaper_sub(nil), do: "none yet"
+
+  defp diaper_sub(nil, _last_poo), do: "none yet"
+
+  defp diaper_sub(%Entry{data: %{"kind" => kind}}, _last_poo) when kind in ["poo", "mixed"],
+    do: String.capitalize(kind)
+
+  defp diaper_sub(%Entry{data: %{"kind" => kind}}, nil),
+    do: "#{String.capitalize(kind)} · no poo yet"
+
+  defp diaper_sub(%Entry{data: %{"kind" => kind}}, %Entry{} = last_poo),
+    do: "#{String.capitalize(kind)} · #{diaper_emoji("poo")} #{poo_ago(last_poo.started_at)}"
+
+  defp diaper_sub(_, _), do: nil
+
+  # Whole hours, since "5h 12m" is more precision than "when was the last poo"
+  # needs; days once it's been a couple.
+  defp poo_ago(%DateTime{} = at) do
+    hours = div(DateTime.diff(DateTime.utc_now(), at, :second), 3600)
+
+    cond do
+      hours < 1 -> "<1h ago"
+      hours < 48 -> "#{hours}h ago"
+      true -> "#{div(hours, 24)}d ago"
+    end
+  end
 
   defp diaper_today(%{diapers: 0}), do: "none today"
 
@@ -2211,7 +2630,7 @@ defmodule TryggWeb.DashboardLive do
   defp sleep_sub(summary, outlook, child) do
     cond do
       e = Log.running(summary, :sleep) ->
-        "since #{Child.local_clock(child, e.started_at)}"
+        "since #{Child.local_clock(child, e.started_at)}" <> night_feed_note(outlook)
 
       nap = awake_next_nap(outlook) ->
         case woke_at(summary) do
@@ -2243,6 +2662,22 @@ defmodule TryggWeb.DashboardLive do
         %{state: :approaching} -> "nap window coming up"
         _ -> nil
       end
+    end
+  end
+
+  # How long they've been in the state the card names, or nothing before the
+  # first sleep is logged.
+  defp simple_sleep_sub(summary) do
+    since =
+      case Log.running(summary, :sleep) do
+        %Entry{started_at: at} -> at
+        nil -> woke_at(summary)
+      end
+
+    case since && DateTime.diff(now(), since, :second) do
+      nil -> nil
+      seconds when seconds < 60 -> "just now"
+      seconds -> "for #{plain_duration(seconds)}"
     end
   end
 

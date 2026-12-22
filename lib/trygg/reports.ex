@@ -309,12 +309,6 @@ defmodule Trygg.Reports do
     table = phase && Trygg.Sleep.Schedules.for_age(phase.age_days)
     usual = s.bedtime && s.bedtime.median_minutes && round(s.bedtime.median_minutes)
 
-    wake_at =
-      s.today.morning_wake ||
-        (s.morning_wake && s.morning_wake.median_minutes &&
-           Child.at_local(child, today, minutes_to_time(s.morning_wake.median_minutes))) ||
-        Child.at_local(child, today, ~T[07:00:00])
-
     gates = Trygg.Sleep.NightFeeds.gates(child, phase || %{age_days: 0, next: nil}, growth, today)
 
     %{
@@ -322,7 +316,6 @@ defmodule Trygg.Reports do
       table: table,
       falling_asleep: falling,
       bedtime_plan: table && Trygg.Sleep.BedtimePlan.build(table, usual),
-      guide_day: table && Trygg.Sleep.Schedules.plan_day(child, table, wake_at),
       nights: nights,
       night_wakes:
         Trygg.Sleep.NightWakes.summarize(Trygg.Sleep.NightWakes.recent(scope, child, 14)),
@@ -341,9 +334,67 @@ defmodule Trygg.Reports do
     }
   end
 
-  defp minutes_to_time(minutes) do
-    minutes = round(minutes)
-    Time.new!(rem(div(minutes, 60), 24), rem(minutes, 60), 0)
+  @doc """
+  The child's sleep day for the Schedule page: what the family has chosen laid
+  over the guide for their age (`Trygg.Sleep.DaySchedules.effective/4`), with
+  today's wake-up and the usual wake-up and bedtime from the log feeding it, and
+  the changes the log suggests (`Trygg.Sleep.ScheduleCoach`).
+
+  Returns `%{phase, schedule, effective, coach, fit}` (`effective` is `nil`
+  without a birth date; `coach` is `ScheduleCoach.suggest/1`'s
+  `%{ready?, hold, suggestions}`; `fit` is `Trygg.Reports.ScheduleFit.score/3`).
+  Requires `:viewer`.
+  """
+  def sleep_schedule(%Scope{} = scope, %Child{} = child, now \\ DateTime.utc_now()) do
+    Families.authorize!(scope, child, :viewer)
+    now = DateTime.truncate(now, :second)
+    today = Child.local_today(child)
+
+    phase = Trygg.Sleep.Phase.for_child(child)
+    s = summary(scope, child, @outlook_window, now)
+    schedule = Trygg.Sleep.DaySchedules.get(scope, child)
+
+    inputs = %{
+      today_wake: s.today.morning_wake,
+      observed_wake:
+        s.morning_wake && s.morning_wake.median_minutes && round(s.morning_wake.median_minutes),
+      observed_bed: s.bedtime && s.bedtime.median_minutes && round(s.bedtime.median_minutes)
+    }
+
+    effective = Trygg.Sleep.DaySchedules.effective(child, phase, schedule, inputs)
+
+    age_days = phase && phase.age_days
+    {days, entries} = load_days(scope, child, Date.add(today, -13), today, now)
+
+    findings =
+      Trygg.Reports.Setbacks.detect(%{
+        child: child,
+        age_days: age_days,
+        nights: nights(scope, child, now, count: 14),
+        days: days,
+        entries: entries,
+        insights: s,
+        today: today
+      })
+
+    coach =
+      Trygg.Sleep.ScheduleCoach.suggest(%{
+        effective: effective,
+        schedule: schedule,
+        insights: s,
+        findings: Enum.map(findings, & &1.id),
+        today: today,
+        dismissed: (schedule && schedule.dismissed) || %{},
+        history: (schedule && schedule.history) || []
+      })
+
+    %{
+      phase: phase,
+      schedule: schedule,
+      effective: effective,
+      coach: coach,
+      fit: Trygg.Reports.ScheduleFit.score(child, effective, days)
+    }
   end
 
   @doc """
@@ -364,6 +415,7 @@ defmodule Trygg.Reports do
     phase = Trygg.Sleep.Phase.for_child(child)
 
     nights = nights(scope, child, now)
+    schedule = Trygg.Sleep.DaySchedules.get(scope, child)
 
     context = %{
       child: child,
@@ -383,7 +435,10 @@ defmodule Trygg.Reports do
       setback_checks(scope, child, now, Child.local_today(child), age_days, s, nights)
 
     %{
-      plan: DayPlan.build(child, s.today, s.prediction, now),
+      plan:
+        DayPlan.build(child, s.today, s.prediction, now,
+          bedtime: schedule && schedule.bedtime_minutes
+        ),
       findings: Enum.take(findings, 3),
       insights: Trygg.Sleep.Coach.insights(context),
       habits: habits,

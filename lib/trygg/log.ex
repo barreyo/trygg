@@ -97,8 +97,8 @@ defmodule Trygg.Log do
   end
 
   @doc """
-  A snapshot for the dashboard: the latest entry of each tracked type, any
-  running timers, and today's counts (in the child's local day).
+  A snapshot for the dashboard: the latest entry of each tracked type (plus the
+  latest poo, since the latest diaper is often a pee), any running timers, and today's counts (in the child's local day).
   """
   def summary(%Scope{} = scope, %Child{} = child) do
     Families.authorize!(scope, child, :viewer)
@@ -111,6 +111,7 @@ defmodule Trygg.Log do
     %{
       last_feeding: last_of_type(child, :feeding),
       last_diaper: last_of_type(child, :diaper),
+      last_poo: last_poo(child),
       last_sleep: last_of_type(child, :sleep),
       last_breastfeeding: last_breastfeeding,
       running: running_timers(scope, child),
@@ -181,6 +182,16 @@ defmodule Trygg.Log do
     |> Repo.one()
   end
 
+  # The latest dirty diaper (a poo, or a mixed one), however many pees came since.
+  defp last_poo(child) do
+    Entry
+    |> where([e], e.child_id == ^child.id and e.type == :diaper)
+    |> where([e], fragment("?->>'kind'", e.data) in ["poo", "mixed"])
+    |> order_by(desc: :started_at, desc: :id)
+    |> limit(1)
+    |> Repo.one()
+  end
+
   defp count_between(child, type, from, to) do
     Repo.one(
       from e in Entry,
@@ -247,20 +258,23 @@ defmodule Trygg.Log do
 
   @doc """
   Creates an entry of `type` for the child. `attrs` may carry `"started_at"`,
-  `"ended_at"`, `"note"` and a `"data"` map. Requires `:caregiver`.
+  `"ended_at"`, `"note"` and a `"data"` map. Requires `:caregiver` — except for
+  a bottle (`:feeding`) or a diaper, which a `:simple` member may log too, but
+  only as it happens: whatever times, note or photo they send are dropped.
 
   A `:feeding` entry created without an explicit `"ended_at"` is treated as
   instantaneous (`ended_at == started_at`). Sleep and breastfeeding timers are
   started with `start_timer/4`.
   """
   def create_entry(%Scope{} = scope, %Child{} = child, type, attrs \\ %{}) do
-    Families.authorize!(scope, child, :caregiver)
+    role = Families.authorize!(scope, child, create_role(type))
 
     started_at = DateTime.utc_now() |> DateTime.truncate(:second)
 
     attrs =
       attrs
       |> stringify()
+      |> only_now(role)
       |> Map.put_new("type", to_string(type))
       |> Map.put_new("started_at", started_at)
 
@@ -276,6 +290,14 @@ defmodule Trygg.Log do
     |> Repo.insert()
     |> broadcast(child.id, :created)
   end
+
+  defp create_role(type) when type in [:feeding, :diaper], do: :simple
+  defp create_role(_type), do: :caregiver
+
+  @simple_dropped ~w(type started_at ended_at note photo_key photo_content_type client_id)
+
+  defp only_now(attrs, :simple), do: Map.drop(attrs, @simple_dropped)
+  defp only_now(attrs, _role), do: attrs
 
   @doc """
   Idempotently records an entry that was captured offline and is now being
@@ -541,11 +563,13 @@ defmodule Trygg.Log do
 
   @doc """
   Starts a running sleep or breastfeeding timer. If one is already running it is returned
-  unchanged, so tapping twice is harmless. Requires `:caregiver`.
+  unchanged, so tapping twice is harmless. Requires `:caregiver` — except for sleep,
+  which a `:simple` member may start too, but only as it happens: whatever they
+  send is dropped.
   """
   def start_timer(%Scope{} = scope, %Child{} = child, type, attrs \\ %{})
       when type in @timer_types do
-    Families.authorize!(scope, child, :caregiver)
+    role = Families.authorize!(scope, child, timer_role(type))
 
     case running_of_type(child, type) do
       %Entry{} = running ->
@@ -555,6 +579,7 @@ defmodule Trygg.Log do
         attrs =
           attrs
           |> stringify()
+          |> only_timer_now(role)
           |> Map.put("type", to_string(type))
           |> Map.put_new("started_at", DateTime.utc_now() |> DateTime.truncate(:second))
           |> Map.delete("ended_at")
@@ -568,12 +593,13 @@ defmodule Trygg.Log do
 
   @doc """
   Stops a running timer, setting `ended_at` to now and merging any extra `data`
-  from `attrs` (e.g. the bottle amount measured at the end). Requires `:caregiver`.
+  from `attrs` (e.g. the bottle amount measured at the end). Requires `:caregiver` —
+  except for sleep, which a `:simple` member may stop too, but only as it happens.
   """
   def stop_timer(%Scope{} = scope, %Entry{} = entry, attrs \\ %{}) do
-    Families.authorize!(scope, %Child{id: entry.child_id}, :caregiver)
+    role = Families.authorize!(scope, %Child{id: entry.child_id}, timer_role(entry.type))
 
-    attrs = stringify(attrs)
+    attrs = attrs |> stringify() |> only_timer_now(role)
     ended_at = Map.get(attrs, "ended_at", DateTime.utc_now() |> DateTime.truncate(:second))
     merged_data = Map.merge(entry.data || %{}, Map.get(attrs, "data", %{}) |> stringify())
 
@@ -592,6 +618,13 @@ defmodule Trygg.Log do
     |> Repo.update()
     |> broadcast(entry.child_id, :updated)
   end
+
+  defp timer_role(:sleep), do: :simple
+  defp timer_role(_type), do: :caregiver
+
+  # A `:simple` member only starts or stops a timer right now.
+  defp only_timer_now(_attrs, :simple), do: %{}
+  defp only_timer_now(attrs, _role), do: attrs
 
   defp running_of_type(child, type) do
     Entry

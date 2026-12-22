@@ -9,7 +9,8 @@ defmodule TryggWeb.SleepToolkitComponents do
   import TryggWeb.CoreComponents
   import TryggWeb.LogComponents, only: [format_duration: 1, clock: 2]
 
-  alias Trygg.Sleep.{Assist, BedtimePlan, NightFeeds, PowerTools, SafeSleep}
+  alias Trygg.Sleep.{Assist, NightFeeds, PowerTools, SafeSleep}
+  alias Trygg.TimeFormat
   alias Trygg.Units
 
   @doc "Links between the Sleep tab's pages."
@@ -180,9 +181,7 @@ defmodule TryggWeb.SleepToolkitComponents do
   ## Bedtime plan -----------------------------------------------------------------
 
   attr :plan, :map, default: nil
-  attr :table, :map, default: nil
-  attr :guide_day, :map, default: nil
-  attr :tz, :string, required: true
+  attr :child_id, :integer, required: true
 
   def bedtime_panel(%{plan: nil} = assigns) do
     ~H"""
@@ -198,7 +197,7 @@ defmodule TryggWeb.SleepToolkitComponents do
 
   def bedtime_panel(assigns) do
     {lo, hi} = assigns.plan.window
-    assigns = assign(assigns, lo: BedtimePlan.clock(lo), hi: BedtimePlan.clock(hi))
+    assigns = assign(assigns, lo: TimeFormat.clock(lo), hi: TimeFormat.clock(hi))
 
     ~H"""
     <section id="toolkit-bedtime" class={panel_class()}>
@@ -213,50 +212,27 @@ defmodule TryggWeb.SleepToolkitComponents do
       <ol :if={@plan.steps != []} id="bedtime-steps" class="mt-2 space-y-1 text-sm">
         <li :for={step <- @plan.steps} id={"bedtime-step-#{step.evening}"}>
           <span class="opacity-70">{step_label(step.evening)}</span>
-          <span class="font-semibold tabular-nums">{BedtimePlan.clock(step.minutes)}</span>
+          <span class="font-semibold tabular-nums">{TimeFormat.clock(step.minutes)}</span>
         </li>
       </ol>
 
       <p :if={@plan.last_nap_by} id="bedtime-last-nap" class="mt-3 text-sm">
         For that bedtime, the last nap should end between
         <span class="font-semibold tabular-nums">
-          {BedtimePlan.clock(elem(@plan.last_nap_by, 0))}–{BedtimePlan.clock(
-            elem(@plan.last_nap_by, 1)
-          )}
+          {TimeFormat.clock(elem(@plan.last_nap_by, 0))}–{TimeFormat.clock(elem(@plan.last_nap_by, 1))}
         </span>
         (100–120 minutes before bed).
       </p>
 
-      <details :if={@guide_day} id="guide-day" class="fold mt-4">
-        <summary class="cursor-pointer text-sm font-semibold text-primary">
-          A day by the guide ({@table.label})
-        </summary>
-        <p class="mt-1 text-xs opacity-70">
-          {@table.naps} naps, awake {format_duration(elem(@table.wake_window, 0) * 60)}–{format_duration(
-            elem(@table.wake_window, 1) * 60
-          )} between, and {format_duration(elem(@table.daytime_goal, 0) * 60)}–{format_duration(
-            elem(@table.daytime_goal, 1) * 60
-          )} of daytime sleep (not over {format_duration(@table.daytime_cap * 60)}). Feeds {@table.feeds}.
-        </p>
-        <table class="mt-2 w-full text-sm">
-          <tbody>
-            <tr
-              :for={item <- @guide_day.items}
-              id={"guide-#{item.kind}-#{item.ordinal || "bed"}"}
-              class="border-t border-base-300"
-            >
-              <th scope="row" class="py-1.5 pr-3 text-left font-medium whitespace-nowrap">
-                {guide_label(item)}
-              </th>
-              <td class="tabular-nums">{guide_time(item, @tz)}</td>
-            </tr>
-          </tbody>
-        </table>
-        <p :for={note <- @guide_day.notes} class="mt-1 text-xs opacity-70">{guide_note(note)}</p>
-        <p class="mt-2 text-xs opacity-70">
-          Built from this morning's wake-up. A routine to practise, not a schedule to follow exactly.
-        </p>
-      </details>
+      <p class="mt-3 text-sm">
+        <.link
+          id="bedtime-schedule-link"
+          navigate={"/c/#{@child_id}/sleep/schedule"}
+          class="font-semibold text-primary"
+        >
+          See and change their day →
+        </.link>
+      </p>
     </section>
     """
   end
@@ -265,30 +241,18 @@ defmodule TryggWeb.SleepToolkitComponents do
     do: "Log a few bedtimes and this shows how they compare with the window."
 
   defp status_line(%{status: :within, usual: usual}),
-    do: "Their usual bedtime, #{BedtimePlan.clock(usual)}, is inside the window. Keep it."
+    do: "Their usual bedtime, #{TimeFormat.clock(usual)}, is inside the window. Keep it."
 
   defp status_line(%{status: :early, usual: usual}) do
-    "Their usual bedtime, #{BedtimePlan.clock(usual)}, is earlier than the window. That's fine when the last nap ended early; an early bedtime makes up for lost sleep."
+    "Their usual bedtime, #{TimeFormat.clock(usual)}, is earlier than the window. That's fine when the last nap ended early; an early bedtime makes up for lost sleep."
   end
 
   defp status_line(%{status: :late, usual: usual, tonight: tonight}) do
-    "Their usual bedtime, #{BedtimePlan.clock(usual)}, is later than the window. Move it earlier by 10–15 minutes each evening, starting with #{BedtimePlan.clock(tonight)} tonight."
+    "Their usual bedtime, #{TimeFormat.clock(usual)}, is later than the window. Move it earlier by 10–15 minutes each evening, starting with #{TimeFormat.clock(tonight)} tonight."
   end
 
   defp step_label(1), do: "Tonight"
   defp step_label(n), do: "Evening #{n}"
-
-  defp guide_label(%{kind: :nap, ordinal: n}), do: "Nap #{n}"
-  defp guide_label(%{kind: :bed}), do: "Bedtime"
-
-  defp guide_time(%{kind: :bed, start: at}, tz), do: clock(at, tz)
-  defp guide_time(%{start: from, end: to}, tz), do: clock(from, tz) <> "–" <> clock(to, tz)
-
-  defp guide_note(:late_naps),
-    do: "The naps run late for the bedtime window: shorten the last nap or wake from it sooner."
-
-  defp guide_note(:early_bedtime),
-    do: "An early bedtime, because the day ended early. Earlier is fine when naps were short."
 
   ## Night feeds ------------------------------------------------------------------
 
@@ -450,7 +414,7 @@ defmodule TryggWeb.SleepToolkitComponents do
       </div>
 
       <p id="night-dream-feed" class="text-xs opacity-70">
-        Dream feed: 2.5–3 hours after the bedtime feed and no later than {BedtimePlan.clock(
+        Dream feed: 2.5–3 hours after the bedtime feed and no later than {TimeFormat.clock(
           elem(NightFeeds.dream_feed_window(), 1)
         )}. Keep it dark, swaddled and brief.
       </p>
