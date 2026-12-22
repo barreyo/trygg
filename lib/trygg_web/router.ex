@@ -154,6 +154,8 @@ defmodule TryggWeb.Router do
       live "/c/:id/sleep/night", SleepNightLive, :index
       live "/c/:id/vitals", VitalsLive, :index
       live "/c/:id/reports", ReportsLive, :index
+      live "/c/:id/wrapped", WrappedLive, :index
+      live "/c/:id/wrapped/:report_id", WrappedLive, :show
       live "/c/:id/caregivers", CaregiverLive, :index
 
       live "/invites/:token", InviteLive, :show

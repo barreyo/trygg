@@ -316,6 +316,102 @@ defmodule Trygg.Mailer.Emails do
     """
   end
 
+  @doc """
+  Tells a caregiver that a child's monthly "wrapped" video is ready to watch.
+  `data` is the report's player data (`Trygg.Wrapped.Builder`); tiles are shown
+  only for the parts that exist (no weigh-ins, no bottles).
+  """
+  @spec wrapped_ready(%{child: struct(), data: map(), url: String.t()}) :: content()
+  def wrapped_ready(%{child: child, data: data, url: _} = assigns) do
+    title = data["ageTitle"] || "monthly"
+
+    tiles =
+      [
+        data["weight"] && %{value: "#{data["weight"]["now"]} kg", label: "weight"},
+        data["feeding"] && %{value: "#{data["feeding"]["liters"]} L", label: "of milk"},
+        data["diapers"] && %{value: to_string(data["diapers"]["total"]), label: "diapers"}
+      ]
+      |> Enum.filter(& &1)
+
+    year? = data["edition"] == "year"
+
+    holiday = data["holiday"]
+
+    assigns =
+      assigns
+      |> Map.put(:title, title)
+      |> Map.put(:tiles, tiles)
+      |> Map.put(:year?, year?)
+      |> Map.put(:emoji, (holiday && List.first(holiday["emojis"])) || "🎬")
+      |> Map.put(:greeting, holiday && holiday["greeting"])
+
+    %{
+      subject:
+        if(year?,
+          do: "#{child.name} is #{title} old! 🎂 The whole year, wrapped",
+          else: "#{child.name}'s #{title} wrapped is ready 🎬"
+        ),
+      text:
+        if year? do
+          """
+          Hi,
+
+          #{child.name} is #{title} old. Happy birthday! 🎂
+
+          A whole year in one video: the big numbers, month by month, how the first
+          guesses held up, and the highlights. It's ready:
+
+          #{assigns.url}
+
+          You can save it as a video from that page to share.
+
+          You're getting this because you're a caregiver on Trygg.
+          """
+        else
+          """
+          Hi,
+
+          #{child.name} is #{title} old. The month in numbers, as a short video, is ready:
+
+          #{assigns.url}
+
+          It covers weight, feeding and diapers, plus how last month's projections did.
+          You can save it as a video from that page to share.
+
+          You're getting this because you're a caregiver on Trygg.
+          """
+        end,
+      mjml: render(&wrapped_ready_mjml/1, assigns)
+    }
+  end
+
+  defp wrapped_ready_mjml(assigns) do
+    ~H"""
+    <.layout
+      title={"#{@child.name}'s #{@title} wrapped"}
+      preheader={"#{@child.name}'s month in numbers is ready to watch."}
+      hero={:cradle}
+      hero_alt="A cradle"
+      reason="You're getting this because you're a caregiver on Trygg."
+    >
+      <.copy :if={@greeting}>{@emoji} {@greeting}!</.copy>
+      <.heading :if={!@year?}>{@emoji} {@child.name}'s {@title} wrapped</.heading>
+      <.heading :if={@year?}>🎂 {@child.name} is {@title} old!</.heading>
+      <.copy :if={!@year?}>
+        A short video of the month: weight, feeding and diapers, and how last month's projections did. Tap below to watch it, and save it as a video from there to share.
+      </.copy>
+      <.copy :if={@year?}>
+        A whole year in one video: the big numbers, month by month, how our first guesses held up, and the highlights. Tap below to watch it, and save it as a video from there to share.
+      </.copy>
+      <.stats :if={@tiles != []}>
+        <:tile :for={tile <- @tiles} value={tile.value} label={tile.label} />
+      </.stats>
+      <.button href={@url}>Watch it</.button>
+      <.link_fallback href={@url} />
+    </.layout>
+    """
+  end
+
   # -- helpers ----------------------------------------------------------------
 
   # Function components return `%Phoenix.LiveView.Rendered{}`; MJML wants the

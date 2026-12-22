@@ -696,6 +696,11 @@ defmodule TryggWeb.Layouts do
             </.link>
           </li>
           <li>
+            <.link id="app-menu-wrapped" navigate={~p"/c/#{@current_child}/wrapped"}>
+              <.icon name="hero-film" class="size-4" /> Wrapped
+            </.link>
+          </li>
+          <li>
             <.link id="app-menu-sharing" navigate={~p"/c/#{@current_child}/caregivers"}>
               <.icon name="hero-user-group" class="size-4" /> Sharing
             </.link>
