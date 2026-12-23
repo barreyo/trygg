@@ -53,6 +53,13 @@ defmodule TryggWeb.WrappedLiveTest do
       assert has_element?(view, "#wrapped-player-#{latest.id}[data-autoplay=true]")
       assert has_element?(view, "#wrapped-player-#{latest.id} [data-wrapped-save]")
       assert has_element?(view, "#wrapped-player-#{latest.id}-sound[data-wrapped-sound]")
+
+      assert has_element?(
+               view,
+               "#wrapped-player-#{latest.id}-fullscreen[data-wrapped-fullscreen]"
+             )
+
+      assert has_element?(view, "#wrapped-player-#{latest.id} [data-wrapped-box]")
       assert has_element?(view, "#wrapped-history-#{latest.id}")
     end
 
@@ -138,6 +145,11 @@ defmodule TryggWeb.WrappedLiveTest do
 
       assert has_element?(view, "#wrapped-card")
       assert has_element?(view, "#wrapped-card-player-#{report.id}[phx-hook=WrappedPlayer]")
+
+      # tapping the notice opens the recap full screen, on its own player
+      assert has_element?(view, "#wrapped-card-play")
+      assert has_element?(view, "#wrapped-card-player-#{report.id}[data-open-fullscreen=true]")
+      assert has_element?(view, "#wrapped-card-player-#{report.id}-fullscreen")
 
       assert has_element?(
                view,

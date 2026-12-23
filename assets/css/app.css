@@ -1391,3 +1391,9 @@ body:has(#quick-sheet, #edit-entry-modal) .snooze i {
 @media (prefers-reduced-motion: reduce) {
   .fold > summary::after { transition: none; }
 }
+
+/* Full screen wrapped player: the page behind it does not scroll */
+html.wrapped-fullscreen,
+html.wrapped-fullscreen body {
+  overflow: hidden;
+}

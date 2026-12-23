@@ -6,11 +6,15 @@
 //     <button data-wrapped-toggle>   play / pause
 //     <button data-wrapped-restart>  replay from the start
 //     <button data-wrapped-save>     record it and download a video file
+//     <button data-wrapped-fullscreen>  enter / leave full screen (any number)
+//     <div data-wrapped-box>         what goes full screen (the canvas and its overlays)
 //     <div data-wrapped-bar>         progress (its width is set here)
 //     <p data-wrapped-note>          status / error text
 //   </div>
 //
-// `data-state` on the root is idle | playing | paused | ended | recording, for
+// A `wrapped:fullscreen` event on the root opens it full screen from the start
+// (the Home card sends one when tapped). `data-state` on the root is idle |
+// playing | paused | ended | recording and `data-fullscreen` is true | false, for
 // CSS to react to. Nothing is fetched: the report is in the page, the video is
 // drawn live, and "save" records that same drawing with MediaRecorder.
 import {createWrapped} from "../wrapped/player"
@@ -95,6 +99,27 @@ const WrappedPlayer = {
     this.el.addEventListener("pointerdown", () => this.sound.prepare(), {once: true})
     this.bind("[data-wrapped-sound]", () => this.toggleSound())
 
+    // Full screen: the Fullscreen API where there is one, and a fixed, viewport
+    // sized box (done in CSS off `data-fullscreen`) everywhere else, like iPhones.
+    this.box = this.el.querySelector("[data-wrapped-box]") || this.canvas
+    this.card = this.el.dataset.sound === "off"
+    this.bind("[data-wrapped-fullscreen]", () => this.toggleFullscreen())
+    this.el.addEventListener("wrapped:fullscreen", () => this.enterFullscreen({fromStart: true}))
+    this.canvas.addEventListener("click", () => {
+      if (this.isFullscreen()) this.toggle()
+    })
+    this.onFullscreenChange = () => {
+      const native = document.fullscreenElement || document.webkitFullscreenElement
+      // the person left with Esc or the system gesture
+      if (this.isFullscreen() && this.native && native !== this.box) this.leaveFullscreen()
+    }
+    this.onKey = (e) => {
+      if (e.key === "Escape" && this.isFullscreen()) this.leaveFullscreen()
+    }
+    document.addEventListener("fullscreenchange", this.onFullscreenChange)
+    document.addEventListener("webkitfullscreenchange", this.onFullscreenChange)
+    document.addEventListener("keydown", this.onKey)
+
     this.bind("[data-wrapped-toggle]", () => this.toggle())
     this.bind("[data-wrapped-restart]", () => this.restart())
     this.bind("[data-wrapped-save]", () => this.save())
@@ -117,14 +142,85 @@ const WrappedPlayer = {
 
   destroyed() {
     this.gone = true
+    if (this.isFullscreen()) this.leaveFullscreen()
+    document.removeEventListener("fullscreenchange", this.onFullscreenChange)
+    document.removeEventListener("webkitfullscreenchange", this.onFullscreenChange)
+    document.removeEventListener("keydown", this.onKey)
     this.stop()
     if (this.sound) this.sound.close()
     if (this.recorder && this.recorder.state !== "inactive") this.recorder.stop()
   },
 
   bind(selector, fn) {
-    const el = this.el.querySelector(selector)
-    if (el) el.addEventListener("click", fn)
+    this.el.querySelectorAll(selector).forEach((el) => el.addEventListener("click", fn))
+  },
+
+  isFullscreen() {
+    return this.el.dataset.fullscreen === "true"
+  },
+
+  toggleFullscreen() {
+    if (this.isFullscreen()) this.leaveFullscreen()
+    else this.enterFullscreen({})
+  },
+
+  // Called from a tap, so audio may start. `fromStart` replays from the top (the
+  // Home card's little loop becomes the full recap, with the sound the person
+  // chose); from the player's own button it carries on where it is.
+  enterFullscreen({fromStart}) {
+    if (this.gone || this.isFullscreen() || this.el.dataset.state === "recording") return
+    this.el.dataset.fullscreen = "true"
+    document.documentElement.classList.add("wrapped-fullscreen")
+    this.sound.prepare()
+
+    if (this.card) {
+      this.soundOn = readSoundPref()
+      this.sound.setMuted(!this.soundOn)
+      this.el.dataset.soundState = this.soundOn ? "on" : "off"
+    }
+
+    const request = this.box.requestFullscreen || this.box.webkitRequestFullscreen
+    this.native = false
+    if (request) {
+      try {
+        this.native = true
+        Promise.resolve(request.call(this.box, {navigationUI: "hide"})).catch(() => {
+          this.native = false // refused: the fixed-position fallback is already showing
+        })
+      } catch (_e) {
+        this.native = false
+      }
+    }
+
+    if (fromStart) {
+      this.stop()
+      this.t = 0
+      this.play()
+    } else if (this.el.dataset.state === "ended") {
+      this.restart()
+    }
+  },
+
+  leaveFullscreen() {
+    if (!this.isFullscreen()) return
+    this.el.dataset.fullscreen = "false"
+    document.documentElement.classList.remove("wrapped-fullscreen")
+    const native = document.fullscreenElement || document.webkitFullscreenElement
+    if (native === this.box) {
+      const exit = document.exitFullscreen || document.webkitExitFullscreen
+      try {
+        Promise.resolve(exit.call(document)).catch(() => {})
+      } catch (_e) {
+        /* already out */
+      }
+    }
+    this.native = false
+    // The Home card goes back to its silent little loop.
+    if (this.card) {
+      this.soundOn = false
+      this.sound.setMuted(true)
+      this.el.dataset.soundState = "off"
+    }
   },
 
   state(s) {
