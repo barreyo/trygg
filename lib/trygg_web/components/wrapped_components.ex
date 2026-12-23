@@ -38,6 +38,8 @@ defmodule TryggWeb.WrappedComponents do
       data-autoplay={to_string(@autoplay)}
       data-filename={@filename}
       data-state="idle"
+      data-sound={if(@controls, do: "on", else: "off")}
+      data-sound-state={if(@controls, do: "on", else: "off")}
       class={["group", @class]}
     >
       <div class="relative aspect-[9/16] w-full overflow-hidden rounded-box bg-base-300 shadow-md">
@@ -57,6 +59,20 @@ defmodule TryggWeb.WrappedComponents do
           <span class="grid size-14 place-items-center rounded-full bg-base-100/85 text-base-content shadow transition-opacity group-data-[state=playing]:opacity-0 group-data-[state=recording]:opacity-0">
             <.icon name="hero-play-solid" class="size-7 ml-0.5" />
           </span>
+        </button>
+        <button
+          :if={@controls}
+          type="button"
+          data-wrapped-sound
+          id={"#{@id}-sound"}
+          aria-label="Sound on or off"
+          class="absolute right-2 top-2 grid size-10 cursor-pointer place-items-center rounded-full bg-black/45 text-white shadow backdrop-blur-sm transition hover:bg-black/60"
+        >
+          <.icon name="hero-speaker-wave" class="size-5 group-data-[sound-state=off]:hidden" />
+          <.icon
+            name="hero-speaker-x-mark"
+            class="hidden size-5 group-data-[sound-state=off]:inline-block"
+          />
         </button>
         <div class="absolute inset-x-0 bottom-0 h-1 bg-black/15">
           <div data-wrapped-bar class="h-full w-0 bg-primary"></div>

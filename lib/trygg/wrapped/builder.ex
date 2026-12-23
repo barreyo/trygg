@@ -15,8 +15,12 @@ defmodule Trygg.Wrapped.Builder do
   import Trygg.Wrapped.Format
 
   alias Trygg.Families.Child
+  alias Trygg.Wrapped.Achievements
+  alias Trygg.Wrapped.Compare
   alias Trygg.Wrapped.Holiday
+  alias Trygg.Wrapped.Season
   alias Trygg.Wrapped.Spotlights
+  alias Trygg.Wrapped.Voice
   alias Trygg.Wrapped.YearInReview
 
   @words ~w(ZERO ONE TWO THREE FOUR FIVE SIX SEVEN EIGHT NINE TEN ELEVEN TWELVE)
@@ -60,6 +64,7 @@ defmodule Trygg.Wrapped.Builder do
     # is already the next date.
     birthday = Date.shift(birth, month: m)
     holiday = Holiday.near(birthday, child.timezone)
+    voice = Voice.for_month(max(m, 1))
 
     {diapers, pace14, next} = diapers_block(stats, birth, now, prev_state)
     {weight, _ref} = weight_block(stats, birth, now)
@@ -69,7 +74,18 @@ defmodule Trygg.Wrapped.Builder do
     year? = YearInReview.birthday?(m)
     spotlights = Spotlights.scenes(stats, child, ctx, m)
     year_scenes = if year?, do: YearInReview.scenes(stats, ctx, history, m), else: %{}
-    all_scenes = Map.merge(spotlights, year_scenes)
+    detected = Achievements.detect(stats, ctx)
+    prev_achievements = prev_state && prev_state["achievements"]
+
+    extras =
+      %{
+        "trophies" => Achievements.scene(detected, prev_achievements),
+        "compare" => Compare.scene(stats.window, prev_state && prev_state["window"])
+      }
+      |> Enum.reject(fn {_id, data} -> is_nil(data) end)
+      |> Map.new()
+
+    all_scenes = spotlights |> Map.merge(year_scenes) |> Map.merge(extras)
 
     available =
       MapSet.new(
@@ -106,8 +122,13 @@ defmodule Trygg.Wrapped.Builder do
       # The birthday edition gets its own party colors and mixes transitions.
       theme: if(year?, do: @themes, else: rem(m - 1, @themes)),
       transition: if(year?, do: "mix", else: Enum.at(@transitions, rem(m, length(@transitions)))),
-      tagline: Enum.at(@taglines, rem(m - 1, length(@taglines))),
-      outroOpener: Enum.at(@outro_openers, rem(m - 1, length(@outro_openers))),
+      tagline: Voice.tagline(voice) || Enum.at(@taglines, rem(m - 1, length(@taglines))),
+      outroOpener:
+        Voice.opener(voice) || Enum.at(@outro_openers, rem(m - 1, length(@outro_openers))),
+      voice: voice,
+      captions: Voice.captions(voice, child.name),
+      signoff: Voice.signoff(voice, m),
+      season: Season.for_date(birthday, child.timezone),
       holiday: holiday,
       order: order,
       diapers: diapers,
@@ -128,7 +149,11 @@ defmodule Trygg.Wrapped.Builder do
       liters: feeding && feeding.litersValue,
       bottles: feeding && feeding.bottles,
       # What this month showed, so next month leads with something else.
-      scenes: order
+      scenes: order,
+      # Carried to next month: what has been unlocked, and this month's numbers
+      # to compare against.
+      achievements: Achievements.merge(detected, prev_achievements),
+      window: Compare.snapshot(stats.window)
     }
 
     %{data: json(data), state: json(state)}

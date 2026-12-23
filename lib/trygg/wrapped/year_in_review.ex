@@ -77,7 +77,7 @@ defmodule Trygg.Wrapped.YearInReview do
       },
       "yearOutro" => %{years: div(m, 12)},
       "yearNumbers" => numbers(stats, ctx),
-      "yearMonths" => months(points, m),
+      "yearMonths" => months(points, stats, ctx, m),
       "yearProjection" => projection(history, ctx, m),
       "yearGrowth" => growth(stats, ctx),
       "yearChapters" => chapters(points, m)
@@ -120,9 +120,10 @@ defmodule Trygg.Wrapped.YearInReview do
   end
 
   # ------------------------------------------------------------------ months
-  defp months(points, m) do
+  defp months(points, stats, ctx, m) do
     by = Map.new(points, &{&1["months"], &1})
     range = max(1, m - 11)..m
+    weights = weight_points(stats)
 
     cols =
       for k <- range do
@@ -132,7 +133,9 @@ defmodule Trygg.Wrapped.YearInReview do
         %{
           m: k,
           diapers: if(cur && prev, do: cur["total"] - prev["total"]),
-          kg: cur && cur["weight_kg"]
+          # Weight at that month's birthday, read off the weigh-ins around it:
+          # no value where there are no weigh-ins to read it from.
+          kg: weight_on(weights, Date.shift(ctx.birth, month: k))
         }
       end
 
@@ -141,6 +144,34 @@ defmodule Trygg.Wrapped.YearInReview do
     if length(known) >= 5 do
       busiest = Enum.max_by(known, & &1.diapers)
       %{columns: cols, busiestMonth: busiest.m, busiestCount: busiest.diapers}
+    end
+  end
+
+  defp weight_points(%{growth: rows}), do: Enum.map(rows, &{&1.day, &1.weight_g / 1000})
+
+  # Linear between the two weigh-ins around `date`; nil outside the range.
+  defp weight_on([], _date), do: nil
+
+  defp weight_on(points, date) do
+    {first_day, _} = hd(points)
+    {last_day, last_kg} = List.last(points)
+
+    cond do
+      Date.before?(date, first_day) or Date.after?(date, last_day) ->
+        nil
+
+      Date.compare(date, last_day) == :eq ->
+        last_kg
+
+      true ->
+        points
+        |> Enum.chunk_every(2, 1, :discard)
+        |> Enum.find_value(fn [{d1, k1}, {d2, k2}] ->
+          if not Date.before?(date, d1) and not Date.after?(date, d2) do
+            span = max(Date.diff(d2, d1), 1)
+            k1 + (k2 - k1) * Date.diff(date, d1) / span
+          end
+        end)
     end
   end
 

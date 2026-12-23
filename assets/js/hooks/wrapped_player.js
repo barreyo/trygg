@@ -14,8 +14,34 @@
 // CSS to react to. Nothing is fetched: the report is in the page, the video is
 // drawn live, and "save" records that same drawing with MediaRecorder.
 import {createWrapped} from "../wrapped/player"
+import {createSoundtrack} from "../wrapped/soundtrack"
+
+const SOUND_PREF = "trygg:wrapped-sound"
+
+function readSoundPref() {
+  try {
+    return localStorage.getItem(SOUND_PREF) !== "off"
+  } catch (_e) {
+    return true
+  }
+}
+
+function writeSoundPref(on) {
+  try {
+    localStorage.setItem(SOUND_PREF, on ? "on" : "off")
+  } catch (_e) {
+    /* private mode: the choice just lasts until the page closes */
+  }
+}
 
 // The Safari/Chrome-friendly formats first: mp4 plays everywhere people share.
+// With the soundtrack on the stream, ask for a container that carries audio.
+const RECORD_TYPES_WITH_AUDIO = [
+  "video/mp4;codecs=avc1.42E01E,mp4a.40.2",
+  "video/mp4;codecs=avc1,mp4a.40.2",
+  "video/webm;codecs=vp9,opus",
+  "video/webm;codecs=vp8,opus",
+]
 const RECORD_TYPES = [
   "video/mp4;codecs=avc1.42E01E",
   "video/mp4",
@@ -23,6 +49,14 @@ const RECORD_TYPES = [
   "video/webm;codecs=vp8",
   "video/webm",
 ]
+
+function loadDisplayFont() {
+  if (!document.fonts || !document.fonts.load) return Promise.resolve()
+  const weights = [400, 600, 700, 800]
+  return Promise.all(weights.map((w) => document.fonts.load(`${w} 64px "Bricolage Grotesque"`, "Aa1")))
+    .catch(() => {})
+    .then(() => document.fonts.ready)
+}
 
 const WrappedPlayer = {
   mounted() {
@@ -41,8 +75,25 @@ const WrappedPlayer = {
       return this.say("This recap can't be shown right now.")
     }
 
-    const font = getComputedStyle(document.documentElement).getPropertyValue("--font-sans").trim()
-    this.video = createWrapped(this.canvas, data, {font: font || undefined})
+    const root = getComputedStyle(document.documentElement)
+    const font = root.getPropertyValue("--font-sans").trim() || undefined
+    this.video = createWrapped(this.canvas, data, {
+      font,
+      // Headlines in the self-hosted display face; the rest in the app font.
+      display: `"Bricolage Grotesque", ${font || "system-ui, sans-serif"}`,
+    })
+
+    // A generated soundtrack, off on the Home card and when the viewer muted it.
+    // Browsers keep audio asleep until a tap, so the first touch wakes it.
+    this.sound = createSoundtrack({
+      seed: (data.months || 1) + (data.theme || 0) * 13,
+      total: this.video.total,
+    })
+    this.soundOn = this.el.dataset.sound !== "off" && readSoundPref()
+    this.sound.setMuted(!this.soundOn)
+    this.el.dataset.soundState = this.soundOn ? "on" : "off"
+    this.el.addEventListener("pointerdown", () => this.sound.prepare(), {once: true})
+    this.bind("[data-wrapped-sound]", () => this.toggleSound())
 
     this.bind("[data-wrapped-toggle]", () => this.toggle())
     this.bind("[data-wrapped-restart]", () => this.restart())
@@ -53,7 +104,9 @@ const WrappedPlayer = {
     this.poster = Math.min(2.2, this.video.total - 0.1)
     this.state("idle")
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches
-    const ready = document.fonts && document.fonts.ready ? document.fonts.ready : Promise.resolve()
+    // Canvas text never triggers a font download by itself, so ask for the
+    // weights the video uses and wait for them before the first frame.
+    const ready = loadDisplayFont()
 
     ready.then(() => {
       if (this.gone) return
@@ -65,6 +118,7 @@ const WrappedPlayer = {
   destroyed() {
     this.gone = true
     this.stop()
+    if (this.sound) this.sound.close()
     if (this.recorder && this.recorder.state !== "inactive") this.recorder.stop()
   },
 
@@ -86,6 +140,7 @@ const WrappedPlayer = {
     this.last = performance.now()
     this.state("playing")
     this.say("")
+    if (this.sound) this.sound.play(() => this.t)
     const tick = (now) => {
       this.t += (now - this.last) / 1000
       this.last = now
@@ -106,9 +161,20 @@ const WrappedPlayer = {
   stop() {
     if (this.raf) cancelAnimationFrame(this.raf)
     this.raf = null
+    if (this.sound) this.sound.pause()
+  },
+
+  toggleSound() {
+    this.soundOn = !this.soundOn
+    this.sound.setMuted(!this.soundOn)
+    this.el.dataset.soundState = this.soundOn ? "on" : "off"
+    writeSoundPref(this.soundOn)
+    // turning it on is a tap: the moment to wake the audio up
+    if (this.soundOn) this.sound.prepare()
   },
 
   finished() {
+    if (this.sound) this.sound.pause()
     if (this.recorder && this.recorder.state === "recording") {
       // Hold the last frame a beat so the recording does not cut off.
       setTimeout(() => this.recorder && this.recorder.stop(), 400)
@@ -140,16 +206,23 @@ const WrappedPlayer = {
 
   save() {
     if (this.el.dataset.state === "recording") return
-    const type = window.MediaRecorder && RECORD_TYPES.find((t) => MediaRecorder.isTypeSupported(t))
+    this.sound.prepare()
+    const audio = this.sound.stream
+    const types = audio ? [...RECORD_TYPES_WITH_AUDIO, ...RECORD_TYPES] : RECORD_TYPES
+    const type = window.MediaRecorder && types.find((t) => MediaRecorder.isTypeSupported(t))
     if (!type || !this.canvas.captureStream) {
       return this.say("Saving a video isn't supported in this browser. Try Safari or Chrome.")
     }
 
     this.stop()
     const chunks = []
-    const recorder = new MediaRecorder(this.canvas.captureStream(30), {
+    const stream = this.canvas.captureStream(30)
+    // the soundtrack goes into the recording whether or not it is muted here
+    if (audio && /opus|mp4a/.test(type)) audio.getAudioTracks().forEach((track) => stream.addTrack(track))
+    const recorder = new MediaRecorder(stream, {
       mimeType: type,
       videoBitsPerSecond: 8_000_000,
+      audioBitsPerSecond: 128_000,
     })
     this.recorder = recorder
     recorder.ondataavailable = (e) => e.data && e.data.size && chunks.push(e.data)

@@ -52,6 +52,27 @@ const HOLIDAY_FX = {
   july4: {kind: "fireworks", colors: ["#ff3b4a", "#ffffff", "#3a7bff", "#ffd23a"]},
   newyear: {kind: "fireworks", colors: ["#ffd23a", "#ffffff", "#ffb3d1", "#9ad0ff"], glyphs: ["✨"], n: 8, speed: [60, 110]},
 }
+// Months with no holiday take their season's palette instead (two variants per
+// season so consecutive months differ) and a light fall of seasonal emoji.
+const SEASON_THEMES = {
+  winter: [
+    {butter: "#dcecff", sky: "#e9f2ff", accent: "#2a6fd6", dark: "#0f2340", paper: "#f6faff", ink: "#0f2340"},
+    {butter: "#e6e0ff", sky: "#d5e6f7", accent: "#5a4bd6", dark: "#1a1740", paper: "#f8f7ff", ink: "#1a1740"},
+  ],
+  spring: [
+    {butter: "#ffe1ee", sky: "#e8f6e0", accent: "#d6458a", dark: "#3a1530", paper: "#fff8fb", ink: "#3a1530"},
+    {butter: "#e2f5c8", sky: "#ffe4f0", accent: "#3f9e4a", dark: "#16341d", paper: "#fbfff4", ink: "#16341d"},
+  ],
+  summer: [
+    {butter: "#fff0a0", sky: "#cdeeff", accent: "#f26a1b", dark: "#0f3050", paper: "#fffdf0", ink: "#0f3050"},
+    {butter: "#ffd9a0", sky: "#c8f2e6", accent: "#0aa0a0", dark: "#0c3a3a", paper: "#fffaf0", ink: "#0c3a3a"},
+  ],
+  autumn: [
+    {butter: "#ffd9a0", sky: "#f5dcc8", accent: "#c2551a", dark: "#3a1f10", paper: "#fff7ee", ink: "#3a1f10"},
+    {butter: "#f0e0a8", sky: "#e8d8c0", accent: "#8a6a10", dark: "#2a2410", paper: "#fffcee", ink: "#2a2410"},
+  ],
+}
+const SEASON_KIND = {winter: "fall", spring: "fall", summer: "rise", autumn: "fall"}
 // Diaper kinds keep their own colors whatever the theme.
 const KIND = {pee: "#2f6fdb", peeSoft: "#6aa3f5", mixed: "#e0a21b", poo: "#a4511f"}
 
@@ -93,6 +114,9 @@ const LEN = {
   clock24: 4.8,
   sleepStretch: 4.6,
   ageUnits: 4.8,
+  logDay: 5.2,
+  quietNight: 5.2,
+  howWeLog: 4.4,
   outro: 4.0,
   yearIntro: 4.4,
   yearMonths: 5.4,
@@ -104,12 +128,25 @@ const TRANSITION = 0.6
 
 export function createWrapped(canvas, DATA, opts = {}) {
   const x = canvas.getContext("2d")
-  const D = opts.font || FALLBACK_FONT
-  const B = D
+  // D draws headlines and big numbers, B the small captions.
+  const B = opts.font || FALLBACK_FONT
+  const D = opts.display || B
   const HOL = DATA.holiday || null
-  const FX = HOL ? HOLIDAY_FX[HOL.id] : null
   const base = THEMES[(DATA.theme || 0) % THEMES.length]
-  const T = HOL && DATA.edition !== "year" && HOLIDAY_THEMES[HOL.id] ? {...base, ...HOLIDAY_THEMES[HOL.id]} : base
+  const SEA = !HOL && DATA.edition !== "year" && DATA.season && SEASON_THEMES[DATA.season.id] ? DATA.season : null
+  const T =
+    HOL && DATA.edition !== "year" && HOLIDAY_THEMES[HOL.id]
+      ? {...base, ...HOLIDAY_THEMES[HOL.id]}
+      : SEA
+        ? {...base, ...SEASON_THEMES[SEA.id][(DATA.months || 0) % 2]}
+        : base
+  const FX = HOL
+    ? HOLIDAY_FX[HOL.id]
+    : SEA
+      ? {kind: SEASON_KIND[SEA.id], glyphs: SEA.emojis, n: 8, speed: [55, 110], alpha: 0.55}
+      : null
+  // The narrator's captions: the data may override a scene's title.
+  const cap = (key, fallback) => (DATA.captions && DATA.captions[key]) || fallback
   const S = DATA.scenes || {}
   const confettiColors = (FX && FX.colors) || [T.accent, "#f0b43c", "#ffffff", KIND.peeSoft, "#ff7a9c"]
   const holEmoji = (i) => (HOL ? HOL.emojis[i % HOL.emojis.length] : null)
@@ -280,7 +317,7 @@ export function createWrapped(canvas, DATA, opts = {}) {
         const run = (t * sp + off) % (H + 300)
         py = FX.kind === "rise" ? H + 100 - run : run - 150
       }
-      emoji(g, px, py, size, {a: 0.9, rot: Math.sin(t * 1.5 + i) * 0.35})
+      emoji(g, px, py, size, {a: FX.alpha || 0.9, rot: Math.sin(t * 1.5 + i) * 0.35})
     }
   }
 
@@ -347,7 +384,7 @@ export function createWrapped(canvas, DATA, opts = {}) {
   function sDiapers(lt) {
     const d = DATA.diapers
     bg(T.dark, lt, tintFor(T.dark))
-    rt("DIAPERS SO FAR", 540, 400, 38, "#f1f4fa", lt, 0.05, {w: 700, font: B, ls: 6, a: 0.7})
+    rt(cap("diapers", "DIAPERS SO FAR"), 540, 400, 38, "#f1f4fa", lt, 0.05, {w: 700, font: B, ls: 6, a: 0.7, maxW: 940})
     const n = Math.round(d.total * eo((lt - 0.3) / 1.9))
     num(commas(n), 540, 930, d.total >= 1000 ? 360 : 440, T.butter, {a: eo(seg(lt, 0.2, 0.3))})
     rt(`in ${d.days} days`, 540, 1030, 84, "#ffffff", lt, 1.6, {w: 800})
@@ -511,7 +548,7 @@ export function createWrapped(canvas, DATA, opts = {}) {
   function sWeightHero(lt) {
     const Wt = DATA.weight
     bg(T.accent, lt, "rgba(255,255,255,0.09)")
-    rt("WEIGHT", 540, 400, 38, "#ffffff", lt, 0.05, {w: 700, font: B, ls: 6, a: 0.8})
+    rt(cap("weight", "WEIGHT"), 540, 400, 38, "#ffffff", lt, 0.05, {w: 700, font: B, ls: 6, a: 0.8, maxW: 940})
     const p = eo((lt - 0.3) / 1.6)
     const str = p >= 1 ? Wt.now : fixed(Wt.startValue + (Wt.nowValue - Wt.startValue) * p, 2)
     num(str, 540, 900, 380, "#ffffff", {a: eo(seg(lt, 0.2, 0.3))})
@@ -622,11 +659,11 @@ export function createWrapped(canvas, DATA, opts = {}) {
     bg(T.butter, lt, tintFor(T.butter))
     rt("Weight, in", 540, 330, 90, T.ink, lt, 0.05, {w: 800, ls: -3})
     rt("sticks of butter", 540, 430, 90, T.ink, lt, 0.2, {w: 800, ls: -3, maxW: 920})
-    const cols = b.sticks > 100 ? 12 : 10
+    const cols = b.sticks <= 24 ? 6 : b.sticks <= 60 ? 8 : b.sticks <= 120 ? 12 : 16
     const rows = Math.ceil(b.sticks / cols)
-    const cell = Math.min(84, 880 / cols, 600 / rows)
+    const cell = Math.min(150, 880 / cols, 700 / rows)
     const gx = 540 - (cols * cell) / 2 + cell / 2
-    const gy = 520 + cell / 2
+    const gy = 500 + cell / 2
     const per = Math.min(0.045, 2.3 / b.sticks)
     for (let i = 0; i < b.sticks; i++) {
       const d = 0.7 + i * per
@@ -640,11 +677,11 @@ export function createWrapped(canvas, DATA, opts = {}) {
         x.arc(cx, cy, cell * 0.52 * p, 0, 7)
         x.fill()
       }
-      emoji("🧈", cx, cy, cell * 0.78, {scale: p, rot: (1 - p) * 0.8})
+      emoji("🧈", cx, cy, cell * 0.92, {scale: p, rot: (1 - p) * 0.8})
     }
     const n = Math.round(counter(b.sticks, lt, 0.7, 2.4))
     num(String(n), 540, 1300, 190, T.accent, {a: eo(seg(lt, 0.6, 0.4))})
-    rt("sticks of butter", 540, 1375, 56, T.ink, lt, 1.2, {w: 800})
+    rt("and growing", 540, 1375, 56, T.ink, lt, 1.2, {w: 800})
     rt(`${b.startSticks} at birth, ${b.sticks - b.startSticks} more since`, 540, 1450, 44, T.ink, lt, 3.0, {
       w: 600,
       font: B,
@@ -656,7 +693,7 @@ export function createWrapped(canvas, DATA, opts = {}) {
   function sFeedHero(lt) {
     const F = DATA.feeding
     bg(T.dark, lt, tintFor(T.dark))
-    rt("FEEDING", 540, 400, 38, "#f1f4fa", lt, 0.05, {w: 700, font: B, ls: 6, a: 0.7})
+    rt(cap("feeding", "FEEDING"), 540, 400, 38, "#f1f4fa", lt, 0.05, {w: 700, font: B, ls: 6, a: 0.7, maxW: 940})
     const p = eo((lt - 0.3) / 1.9)
     num(p >= 1 ? F.liters : fixed(F.litersValue * p, 1), 540, 930, 400, T.butter, {a: eo(seg(lt, 0.2, 0.3))})
     rt("liters of milk", 540, 1050, 96, "#ffffff", lt, 1.7, {w: 800})
@@ -833,7 +870,7 @@ export function createWrapped(canvas, DATA, opts = {}) {
   function sAwards(lt) {
     const list = S.awards.awards
     bg(T.dark, lt, tintFor(T.dark))
-    rt("And the awards go to…", 540, 350, 92, "#ffffff", lt, 0.05, {w: 800, maxW: 920, ls: -3})
+    rt(cap("awards", "And the awards go to…"), 540, 350, 92, "#ffffff", lt, 0.05, {w: 800, maxW: 920, ls: -3})
     list.forEach((aw, i) => {
       const d = 0.9 + i * 1.0
       const p = eob(seg(lt, d, 0.6))
@@ -858,7 +895,7 @@ export function createWrapped(canvas, DATA, opts = {}) {
   function sAge(lt) {
     const a = S.ageUnits
     bg(T.sky, lt, tintFor(T.sky))
-    rt(`${DATA.child} has been here for`, 540, 350, 76, T.ink, lt, 0.05, {w: 800, maxW: 920, ls: -2})
+    rt(cap("age", `${DATA.child} has been here for`), 540, 350, 76, T.ink, lt, 0.05, {w: 800, maxW: 920, ls: -2})
     ;[
       [a.days, "days", 0.5],
       [a.hours, "hours", 1.2],
@@ -877,6 +914,172 @@ export function createWrapped(canvas, DATA, opts = {}) {
     emoji("🐶", 900 + Math.sin(lt * 4) * 8, 1560 - Math.abs(Math.sin(lt * 3)) * 50, 110, {scale: eob(seg(lt, 3.4, 0.5))})
   }
 
+
+  // The newest achievements, as trophy cards that pop in one by one.
+  function sTrophies(lt) {
+    const t = S.trophies
+    bg(T.dark, lt, tintFor(T.dark))
+    rt(cap("trophies", "Achievement unlocked"), 540, 340, 88, "#ffffff", lt, 0.05, {w: 800, maxW: 920, ls: -3})
+    // fewer than four cards sit lower, so the scene is not top-heavy
+    const lift = (4 - t.items.length) * 100
+    t.items.forEach((it, i) => {
+      const d = 0.8 + i * 0.85
+      const p = eob(seg(lt, d, 0.6))
+      const y = 440 + lift + i * 250
+      x.save()
+      x.globalAlpha *= clamp(p)
+      x.translate((1 - p) * 320, 0)
+      rrect(80, y, 920, 220, 36, "rgba(255,255,255,0.1)")
+      x.fillStyle = T.butter
+      x.beginPath()
+      x.arc(205, y + 110, 80, 0, 7)
+      x.fill()
+      // a shine that sweeps across once the card has landed
+      const sh = seg(lt, d + 0.5, 0.7)
+      if (sh > 0 && sh < 1) {
+        x.save()
+        x.beginPath()
+        x.roundRect(80, y, 920, 220, 36)
+        x.clip()
+        x.fillStyle = "rgba(255,255,255,0.16)"
+        x.translate(80 + sh * 1000, y)
+        x.rotate(0.3)
+        x.fillRect(-40, -100, 60, 420)
+        x.restore()
+      }
+      x.restore()
+      emoji(it.emoji, 205, y + 114 - Math.sin(clamp((lt - d) * 3, 0, Math.PI)) * 14, 92, {scale: p, rot: (1 - p) * 1.4})
+      text(it.title, 320, y + 98, 46, "#ffffff", {w: 800, align: "left", a: clamp(p), maxW: 640, ls: -1})
+      text(it.date, 320, y + 158, 36, T.butter, {w: 700, font: B, align: "left", a: clamp(p) * 0.9})
+      confetti(lt, d + 0.2, 20, 1.6)
+    })
+    const foot = 440 + lift + t.items.length * 250 + 20
+    if (t.more > 0) rt(`+${t.more} more unlocked`, 540, foot + 30, 44, "#ffffff", lt, 0.8 + t.items.length * 0.85, {w: 700, font: B, a: 0.85})
+    rt(`${t.total} unlocked so far`, 540, foot + (t.more > 0 ? 95 : 35), 38, T.butter, lt, 1.0 + t.items.length * 0.85, {w: 600, font: B, a: 0.85})
+  }
+
+  // Last month and this month, side by side.
+  function sCompare(lt) {
+    const c = S.compare
+    bg(T.paper, lt, rgba(T.accent, 0.05))
+    rt(cap("compare", "This month vs last"), 540, 340, 90, T.ink, lt, 0.05, {w: 800, maxW: 920, ls: -3})
+    c.rows.forEach((r, i) => {
+      const d = 0.6 + i * 0.7
+      const p = eo(seg(lt, d, 0.8))
+      const y = 440 + i * 245
+      const top = Math.max(r.lastValue, r.nowValue, 0.0001)
+      text(r.label.toUpperCase(), 90, y + 20, 32, T.ink, {w: 700, font: B, ls: 3, align: "left", a: eo(seg(lt, d, 0.3)) * 0.7})
+      const lw = (r.lastValue / top) * 560 * p
+      const nw = (r.nowValue / top) * 560 * p
+      rrect(90, y + 44, lw, 52, 14, rgba(T.ink, 0.22))
+      rrect(90, y + 112, nw, 52, 14, T.accent)
+      text(r.last, 90 + lw + 18, y + 84, 36, T.ink, {w: 700, align: "left", a: p * 0.65})
+      text(r.now, 90 + nw + 18, y + 152, 42, T.ink, {w: 800, align: "left", a: p})
+      text("last", 90, y + 190, 26, T.ink, {w: 600, font: B, align: "left", a: p * 0.45, ls: 1})
+      const cp = eob(seg(lt, d + 0.7, 0.4))
+      if (cp > 0) {
+        const arrow = r.dir === "up" ? "▲" : r.dir === "down" ? "▼" : "＝"
+        const col = r.dir === "up" ? T.accent : r.dir === "down" ? rgba(T.ink, 0.6) : rgba(T.ink, 0.5)
+        x.save()
+        x.translate(930, y + 105)
+        x.scale(cp, cp)
+        rrect(-80, -34, 160, 68, 34, col)
+        x.restore()
+        text(`${arrow} ${r.pct}%`, 930, y + 117, 36, "#ffffff", {w: 800, a: clamp(cp)})
+      }
+    })
+    rt(c.headline, 540, 440 + c.rows.length * 245 + 40, 56, T.accent, lt, 0.6 + c.rows.length * 0.7 + 0.5, {w: 800, maxW: 920, ls: -1})
+  }
+
+  // The most-logged day: little emoji rain down and pile up while the count climbs.
+  function sLogDay(lt) {
+    const l = S.logDay
+    bg(T.sky, lt, tintFor(T.sky))
+    rt(cap("logDay", "The longest day"), 540, 340, 92, T.ink, lt, 0.05, {w: 800, maxW: 920, ls: -3})
+    const glyphs = ["🍼", "🧷", "😴", "🧸", "💧", "🌙"]
+    const n = Math.min(l.count, 48)
+    const land = 1500
+    for (let i = 0; i < n; i++) {
+      const start = 0.5 + i * (2.4 / n)
+      const u = lt - start
+      if (u < 0) continue
+      const col = i % 8
+      const row = Math.floor(i / 8)
+      const tx = 130 + col * 117 + (rand(i + 5) - 0.5) * 30
+      const ty = land - row * 62 - rand(i + 9) * 16
+      const fall = clamp(u / 0.55)
+      const py = -100 + (ty + 100) * (fall * fall)
+      const bounce = fall >= 1 ? Math.max(0, Math.sin((u - 0.55) * 12)) * 14 * Math.exp(-(u - 0.55) * 4) : 0
+      emoji(glyphs[i % glyphs.length], tx, py - bounce, 74, {rot: (1 - fall) * (rand(i) - 0.5) * 3})
+    }
+    num(String(Math.round(counter(l.count, lt, 0.5, 2.4))), 540, 820, 330, T.accent, {a: eo(seg(lt, 0.4, 0.3))})
+    rt("things logged in a day", 540, 910, 60, T.ink, lt, 1.0, {w: 800, maxW: 920, ls: -1})
+    rt(l.day, 540, 985, 46, T.ink, lt, 2.6, {w: 600, font: B, a: 0.85})
+    rt(`A usual day is about ${l.average}`, 540, 1050, 38, T.ink, lt, 3.0, {w: 500, font: B, a: 0.75, maxW: 920})
+  }
+
+  // The longest night with nothing to log, on a 6 PM to 8 AM timeline.
+  function sQuietNight(lt) {
+    const q = S.quietNight
+    bg(T.dark, lt, tintFor(T.dark))
+    for (let i = 0; i < 26; i++) {
+      const tw = 0.4 + 0.6 * Math.abs(Math.sin(lt * 1.3 + i))
+      x.fillStyle = `rgba(255,255,255,${0.25 * tw})`
+      x.beginPath()
+      x.arc(rand(i + 70) * W, 120 + rand(i + 71) * 900, 2 + rand(i + 72) * 3, 0, 7)
+      x.fill()
+    }
+    rt(cap("quietNight", "The quietest night"), 540, 340, 92, "#ffffff", lt, 0.05, {w: 800, maxW: 920, ls: -3})
+    const mp = eob(seg(lt, 0.4, 0.8))
+    emoji("🌙", 540 + Math.sin(lt * 0.8) * 20, 640 + Math.sin(lt * 1.4) * 8, 260, {scale: mp, rot: Math.sin(lt) * 0.05})
+    ;[0, 1, 2].forEach((k) => {
+      const u = lt - 1.2 - k * 0.7
+      if (u > 0) emoji("💤", 700 + k * 60 + Math.sin(u * 2 + k) * 14, 620 - (u % 2.4) * 90, 56 + k * 16, {a: clamp(1 - (u % 2.4) / 2.4)})
+    })
+    num(q.duration, 540, 1000, q.duration.length > 5 ? 190 : 230, T.butter, {a: eo(seg(lt, 0.8, 0.3))})
+    rt("with nothing to log", 540, 1080, 52, "#ffffff", lt, 1.4, {w: 800, maxW: 920})
+    // the timeline: 6 PM .. 8 AM
+    const x0 = 100
+    const w = 880
+    const rel = (h) => (((h - 18) % 24) + 24) % 24
+    rrect(x0, 1210, w, 26, 13, "rgba(255,255,255,0.15)")
+    const a = clamp(rel(q.fromH) / 14)
+    const b = clamp(rel(q.toH) / 14)
+    const grow = eo(seg(lt, 1.8, 1.4))
+    rrect(x0 + a * w, 1210, Math.max((b - a) * w * grow, 0), 26, 13, T.butter)
+    ;[["6 PM", 0], ["12 AM", 6 / 14], ["8 AM", 1]].forEach(([l, f]) => text(l, x0 + f * w, 1285, 30, "#ffffff", {w: 600, font: B, a: 0.6}))
+    rt(`${q.from} → ${q.to}`, 540, 1390, 56, T.butter, lt, 3.0, {w: 800, maxW: 920})
+    rt(`the night of ${q.night}`, 540, 1455, 38, "#ffffff", lt, 3.3, {w: 500, font: B, a: 0.8})
+  }
+
+  // Whatever logged the most (a button, a voice assistant) gets a ring.
+  function sHowWeLog(lt) {
+    const h = S.howWeLog
+    bg(T.butter, lt, tintFor(T.butter))
+    rt(cap("howWeLog", "The supporting cast"), 540, 340, 92, T.ink, lt, 0.05, {w: 800, maxW: 920, ls: -3})
+    const cx = 540
+    const cy = 840
+    const r = 250
+    const p = eo(seg(lt, 0.6, 2.0))
+    x.save()
+    x.lineWidth = 70
+    x.lineCap = "round"
+    x.strokeStyle = rgba(T.ink, 0.14)
+    x.beginPath()
+    x.arc(cx, cy, r, 0, Math.PI * 2)
+    x.stroke()
+    x.strokeStyle = T.accent
+    x.beginPath()
+    x.arc(cx, cy, r, -Math.PI / 2, -Math.PI / 2 + (h.pct / 100) * Math.PI * 2 * p)
+    x.stroke()
+    x.restore()
+    num(`${Math.round(h.pct * p)}%`, cx, cy + 50, 170, T.ink, {a: eo(seg(lt, 0.5, 0.3))})
+    emoji("🔘", cx, cy - 120 + Math.sin(lt * 4) * 5, 90, {scale: eob(seg(lt, 0.9, 0.5))})
+    rt(h.name, 540, 1230, 76, T.accent, lt, 1.6, {w: 800, maxW: 920, ls: -2})
+    rt(`logged ${commas(h.count)} of the month's ${commas(h.total)} entries`, 540, 1310, 44, T.ink, lt, 2.0, {w: 600, font: B, a: 0.85, maxW: 920})
+    rt("Every little bit helps", 540, 1390, 40, T.ink, lt, 2.6, {w: 500, font: B, a: 0.7})
+  }
+
   function sOutro(lt) {
     bg(T.butter, lt, tintFor(T.butter))
     rt(DATA.outroOpener || "Happy", 540, 430, 170, T.ink, lt, 0.15, {w: 800, ls: -5, maxW: 920})
@@ -886,7 +1089,7 @@ export function createWrapped(canvas, DATA, opts = {}) {
       const p = eob(seg(lt, 0.9 + i * 0.18, 0.5))
       emoji(e, 140 + i * 200, 1230 - Math.abs(Math.sin(lt * 3 + i)) * 60 * p, 120, {scale: p})
     })
-    rt("See you next month", 540, 1480, 52, T.ink, lt, 2.2, {w: 700, font: B, a: 0.8})
+    rt(DATA.signoff || "See you next month", 540, 1480, 52, T.ink, lt, 2.2, {w: 700, font: B, a: 0.8})
     ribbon(lt, 1670, 1.2)
     confetti(lt, 0.2, 90, 3.6)
   }
@@ -1183,6 +1386,11 @@ export function createWrapped(canvas, DATA, opts = {}) {
     sleepStretch: [LEN.sleepStretch, sSleep],
     awards: [2.0 + 1.0 * ((S.awards && S.awards.awards) || []).length, sAwards],
     ageUnits: [LEN.ageUnits, sAge],
+    trophies: [1.8 + 0.85 * ((S.trophies && S.trophies.items) || []).length + 1.2, sTrophies],
+    compare: [1.4 + 0.7 * ((S.compare && S.compare.rows) || []).length + 1.8, sCompare],
+    logDay: [LEN.logDay, sLogDay],
+    quietNight: [LEN.quietNight, sQuietNight],
+    howWeLog: [LEN.howWeLog, sHowWeLog],
     outro: [LEN.outro, sOutro],
     yearIntro: [LEN.yearIntro, sYearIntro],
     yearNumbers: [0.4 + 1.5 * ((S.yearNumbers && S.yearNumbers.items) || []).length, sYearNumbers],
