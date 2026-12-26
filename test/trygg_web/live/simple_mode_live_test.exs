@@ -4,6 +4,7 @@ defmodule TryggWeb.SimpleModeLiveTest do
   import Phoenix.LiveViewTest
   import Trygg.AccountsFixtures
   import Trygg.FamiliesFixtures
+  import Trygg.LogFixtures
 
   alias Trygg.{Families, Log}
   alias Trygg.Families.Child
@@ -166,7 +167,7 @@ defmodule TryggWeb.SimpleModeLiveTest do
       assert has_element?(lv, "#glance-sleep #log-sleep[disabled]", "Fell asleep")
     end
 
-    test "the sleep card has no clock time, totals, predictions or editing", %{
+    test "the sleep card has no clock time, totals or editing", %{
       conn: conn,
       owner: owner,
       child: child
@@ -193,6 +194,50 @@ defmodule TryggWeb.SimpleModeLiveTest do
       assert html =~ "Awake"
       assert html =~ "just now"
       refute html =~ "woke at"
+    end
+
+    test "the sleep card says when the next nap is likely, in words, while they're awake", %{
+      conn: conn,
+      owner: owner,
+      child: child
+    } do
+      child = woke_minutes_ago(owner, child, 20)
+
+      {:ok, lv, _html} = live_loaded(conn, ~p"/c/#{child}")
+
+      assert has_element?(
+               lv,
+               "#glance-sleep .glance-next",
+               ~r/Next nap in (\d+ hours?( and \d+ minutes?)?|\d+ minutes?)\s*$/
+             )
+
+      refute has_element?(lv, "#glance-sleep .glance-pill")
+
+      # Nothing to wait for once they're asleep.
+      {:ok, _} = Log.start_timer(owner, child, :sleep)
+      assert has_element?(lv, "#glance-sleep #stop-sleep:not([disabled])")
+      refute has_element?(lv, "#glance-sleep .glance-next")
+    end
+
+    test "a nap that is due is any time now, never late", %{
+      conn: conn,
+      owner: owner,
+      child: child
+    } do
+      child = woke_minutes_ago(owner, child, 4 * 60)
+
+      {:ok, lv, _html} = live_loaded(conn, ~p"/c/#{child}")
+
+      assert has_element?(lv, "#glance-sleep .glance-next", "Next nap any time now")
+      assert has_element?(lv, "#glance-sleep [data-tone=base]")
+      refute has_element?(lv, "#glance-sleep .glance-pill")
+    end
+
+    test "there is no next nap before any sleep is logged", %{conn: conn, child: child} do
+      {:ok, lv, _html} = live_loaded(conn, ~p"/c/#{child}")
+
+      assert has_element?(lv, "#glance-sleep")
+      refute has_element?(lv, ".glance-next")
     end
 
     test "falling asleep and waking up are one tap each, as it happens", %{
@@ -550,5 +595,25 @@ defmodule TryggWeb.SimpleModeLiveTest do
       assert {:error, :last_owner} =
                Families.update_member_role(owner, child, owner_membership, :simple)
     end
+  end
+
+  # A two-month-old who woke from the night `minutes` ago, with their local clock
+  # pinned to midday so it counts as this morning's wake-up at any time of day.
+  defp woke_minutes_ago(owner, child, minutes) do
+    {:ok, child} =
+      Families.update_child(owner, child, %{
+        birth_date: Date.add(Date.utc_today(), -60),
+        timezone: midday_timezone()
+      })
+
+    woke = DateTime.add(DateTime.utc_now(:second), -minutes * 60, :second)
+
+    entry_fixture(owner, child, %{
+      :type => :sleep,
+      "started_at" => DateTime.add(woke, -8 * 3600, :second),
+      "ended_at" => woke
+    })
+
+    child
   end
 end

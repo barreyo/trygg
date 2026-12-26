@@ -1706,8 +1706,9 @@ defmodule TryggWeb.DashboardLive do
   end
 
   # Simple mode's sleep card: whether they're asleep or awake, said as loudly as
-  # it can be (asleep is green with a drifting Zzz), for how long, and a pair of
-  # buttons: Fell asleep and Woke up, with the one that doesn't apply disabled. No timer, next-nap guess, total or clock time.
+  # it can be (asleep is green with a drifting Zzz), for how long, when the next
+  # nap is likely while they're awake, and a pair of buttons: Fell asleep and Woke
+  # up, with the one that doesn't apply disabled. No timer, total or clock time.
   defp glance(%{type: :sleep, simple?: true} = assigns) do
     ~H"""
     <div id="glance-sleep">
@@ -1721,6 +1722,7 @@ defmodule TryggWeb.DashboardLive do
         tone={if sleeping?(@summary), do: "success", else: "base"}
         value={if sleeping?(@summary), do: "Asleep", else: "Awake"}
         sub={simple_sleep_sub(@summary)}
+        next={simple_next_nap(@summary, @outlook)}
       >
         <:actions>
           <div id="log-sleep-buttons" class="grid grid-cols-2 gap-2">
@@ -2678,6 +2680,17 @@ defmodule TryggWeb.DashboardLive do
       nil -> nil
       seconds when seconds < 60 -> "just now"
       seconds -> "for #{plain_duration(seconds)}"
+    end
+  end
+
+  # When the next nap is likely, in words. Once that time has come it stays at
+  # "any time now": simple mode never says they're late. Nothing while they're
+  # asleep, when the day's naps are done, or before there's enough to go on.
+  defp simple_next_nap(summary, outlook) do
+    case not sleeping?(summary) && awake_next_nap(outlook) do
+      %{in_seconds: seconds} when seconds < 60 -> "Next nap any time now"
+      %{in_seconds: seconds} -> "Next nap in #{plain_duration(seconds)}"
+      _ -> nil
     end
   end
 
