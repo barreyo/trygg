@@ -116,6 +116,11 @@ defmodule TryggWeb.LogComponents do
 
   attr :value, :string, required: true
   attr :sub, :string, default: nil, doc: "neutral supporting line, e.g. \"Next ≈ 14:10\""
+
+  attr :next, :string,
+    default: nil,
+    doc: "what comes next, on a full-width line of its own (simple mode's next nap)"
+
   attr :status, :string, default: nil, doc: "call-out pill, e.g. \"40m later than usual\""
   attr :today, :string, default: nil, doc: "running total for the day"
   attr :tone, :string, default: "base", values: ~w(base warning success)
@@ -173,6 +178,12 @@ defmodule TryggWeb.LogComponents do
             {@sub}
           </div>
         </div>
+      </div>
+      <div
+        :if={@next}
+        class="glance-sub glance-next mt-1.5 text-base leading-snug opacity-80 text-balance"
+      >
+        {@next}
       </div>
       <div :if={@status || @today} class="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1.5">
         <span :if={@status} class="glance-pill">{@status}</span>
