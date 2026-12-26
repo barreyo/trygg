@@ -1,8 +1,10 @@
 // Trygg diaper button for the M5Stack Basic.
 //
-//   A = PEE   B = POO   C = MIXED
+//   A = PEE   B = POO   C = MIXED   (with the board upright)
 //
-// Shows the child's name on top and the emoji above each button.
+// Shows the child's name on top and the emoji above each button. SCREEN_ROTATION picks how the board
+// is mounted, with each emoji staying over its own button: upside down the buttons are above the
+// screen and the order flips, on its side they are a column down one edge.
 //
 // Meant to run from mains power: WiFi stays connected. A press is acknowledged on the
 // spot (green screen + chime) and put on a queue. A background task POSTs the queued
@@ -11,10 +13,13 @@
 // so presses made mid-sync are queued as well.
 //
 // An ENV Pro unit (BME688) on Port A is optional: when it answers, the button reports
-// temperature, humidity, pressure and gas resistance to the same API every 30 s, tagged
+// temperature, humidity, pressure, gas resistance and Bosch BSEC's air quality (IAQ, CO2 and VOC
+// equivalents) to the same API every 30 s, tagged
 // with the board's MAC address so the app can list the device and let the family name it.
 // The app answers with a five-digit device id, which is kept and printed small in the top right
 // corner of the screen, so the family can tell which physical unit is which in the app.
+// While the sensor answers, a strip along the top of the screen is coloured by air quality
+// (green, yellow, orange, red) with the temperature in its corner.
 #include <ArduinoJson.h>
 #include <HTTPClient.h>
 #include <HTTPUpdate.h>
@@ -22,11 +27,13 @@
 #include <Preferences.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
+#include <esp_timer.h>
 #include <time.h>
 
 #include <vector>
 
 #include "bme68x/bme68x.h"
+#include "bsec_interface_multi.h"
 #include "config.h"
 
 // A release image (`make fw-release`) is published on the server, so it must not carry the
@@ -68,9 +75,11 @@ struct Action {
   const char* label;
   const uint16_t* icon;
   const uint16_t* icon_big;  // on the green "logged" screen
-  int center_x;  // above the matching physical button
+  int along;  // where its button is, measured along the row of buttons (the screen's long side)
 };
 
+// In reading order: left to right with the buttons below the screen (or above it, held upside down),
+// top to bottom with the board on its side. Which physical button that is depends on how it's held.
 const Action ACTIONS[3] = {
     {"pee", "PEE", ICON_PEE, ICON_PEE_BIG, 66},
     {"poo", "POO", ICON_POO, ICON_POO_BIG, 160},
@@ -78,8 +87,12 @@ const Action ACTIONS[3] = {
 };
 
 const int TILE_W = 84;
-const int TILE_Y = 112;
 const int TILE_H = 120;
+const int TILE_PORTRAIT_W = 130;  // on its side the tiles are wide and short, in a column on the buttons' side
+const int TILE_PORTRAIT_H = 84;
+const int TILE_MARGIN = 4;
+const int BAR_H = 18;   // the climate bar along the edge farthest from the buttons
+const int COLUMN_W = 96;  // what's left beside the tiles for the name and banner
 
 const unsigned long CHILD_REFRESH_MS = 60UL * 60UL * 1000UL;  // names are re-fetched when they're older
 const unsigned long BANNER_MS = 4000;
@@ -97,19 +110,28 @@ const unsigned long LIST_TIMEOUT_MS = 10000;  // the picker closes itself after 
 const int LIST_ROWS = 5;
 
 // ENV Pro (BME688) on Port A, read through M5Unified's I2C (shared with the board's own bus).
+// Bosch's BSEC library runs the sensor: it asks for a measurement every 3 s (low-power mode) and turns
+// the raw readings into compensated temperature/humidity and an air quality index. A sample is posted
+// to the app every SENSOR_PERIOD_MS, from whatever BSEC has worked out by then.
 const uint8_t SENSOR_ADDR = BME68X_I2C_ADDR_HIGH;  // 0x77
 const uint32_t SENSOR_I2C_HZ = 400000;
-const unsigned long SENSOR_PERIOD_MS = 30UL * 1000UL;  // one sample this often
+const unsigned long SENSOR_PERIOD_MS = 30UL * 1000UL;  // one sample posted this often
 const unsigned long SENSOR_RETRY_MS = 60UL * 1000UL;   // looking for a sensor that isn't there (yet)
 const int SENSOR_MAX_FAILS = 3;                        // bad reads in a row before searching again
-const uint16_t HEATER_TEMP_C = 320;
-const uint16_t HEATER_MS = 150;
+const float SENSOR_TEMP_OFFSET_C = 1.3255f;            // the board's own heat in the reading; Bosch's
+                                                       // low-power value, tune against a thermometer
+const unsigned long BSEC_SAVE_MS = 6UL * 60UL * 60UL * 1000UL;  // keep what BSEC has learned this fresh
 
 // Over-the-air updates: look for a newer release this often, but only once the device has
 // been left alone for a while (an update takes a few seconds and ignores the buttons).
 const unsigned long UPDATE_CHECK_MS = 6UL * 60UL * 60UL * 1000UL;
 const unsigned long UPDATE_RETRY_MS = 15UL * 60UL * 1000UL;
 const unsigned long UPDATE_QUIET_MS = 60UL * 1000UL;
+
+// How the board is mounted, as seen by whoever is reading it: 0 = buttons below the screen, 1 = buttons
+// on the right, 2 = above, 3 = on the left. The Basic has no accelerometer, so this is fixed at build
+// time. M5GFX counts from the panel's own landscape, which is its rotation 1.
+const int SCREEN_ROTATION = 0;
 
 // Screen brightness (0-255). Without a PIR the screen is simply bright by day and low at night. Once a
 // Unit PIR (U004) on Port B has been seen working it wakes the screen instead: by day it idles dim and
@@ -173,7 +195,9 @@ volatile unsigned long retry_delay = 0;  // 0: due right away
 // sync task. A newer sample replaces an unsent one: only the current state is worth reporting.
 struct Sample {
   float temperature_c, humidity_pct, pressure_hpa, gas_ohms;
-  bool has_gas;
+  float iaq, co2_ppm, voc_ppm;  // BSEC's static IAQ (0 clean .. 500 bad), CO2 and breath-VOC equivalents
+  uint8_t iaq_accuracy;         // 0 still learning .. 3 calibrated
+  bool has_gas, has_iaq;
   time_t at;  // 0 if the clock hadn't synced; the server then stamps it on arrival
 };
 Sample sample;
@@ -183,6 +207,15 @@ String device_id;  // this board's WiFi MAC address, how the app tells devices a
 // across restarts; the sync task sets it, the UI redraws when `short_id_dirty`.
 volatile long short_id = 0;
 volatile bool short_id_dirty = false;
+
+// What the climate bar along the top of the screen shows (UI task only). `show` is true while the
+// sensor is online and has produced a temperature; `air` is 0 while BSEC is still calibrating (or has
+// no index), else 1 green .. 4 red by how good the air is.
+struct {
+  bool show = false;
+  float temperature_c = 0;
+  int air = 0;
+} climate;
 
 // Over-the-air updates. The sync task checks for a release and installs it; the UI shows
 // the progress and does the restart, once nothing is waiting in the (RAM-only) queue.
@@ -209,59 +242,239 @@ unsigned long list_until = 0;
 
 m5::Button_Class& btn(int i) { return i == 0 ? M5.BtnA : (i == 1 ? M5.BtnB : M5.BtnC); }
 
+// ---- layout ----------------------------------------------------------------
+
+struct Rect {
+  int x, y, w, h;
+};
+
+// Everything that depends on how the board is held. The buttons are always on the edge of the screen
+// that is nearest them, so the tiles hug that edge, each over its own button, and the name and banner
+// take the rest.
+struct Layout {
+  int rotation;
+  bool portrait;  // on its side: 240x320, the buttons in a column
+  bool flipped;   // reading order runs against the A, B, C order of the buttons
+  Rect name, banner;
+  Rect bar;                    // the climate bar: the screen's edge farthest from the buttons
+  Rect tile[3];                // by action
+  int id_x, id_y;              // the device id, in the corner farthest from the buttons
+  lgfx::textdatum_t id_datum;
+};
+
+Layout layoutFor(int rotation) {
+  Layout l;
+  l.rotation = rotation;
+  l.portrait = rotation & 1;
+  l.flipped = rotation == 1 || rotation == 2;
+  if (!l.portrait) {
+    const int w = 320, h = 240;
+    bool buttons_above = rotation == 2;
+    l.name = {0, buttons_above ? h - 56 : 0, w, 56};
+    l.banner = {0, buttons_above ? h - 104 : 60, w, 44};
+    l.bar = {0, buttons_above ? h - BAR_H : 0, w, BAR_H};
+    l.id_x = w - 3;
+    l.id_y = buttons_above ? h - 3 : 3;
+    l.id_datum = buttons_above ? bottom_right : top_right;
+    for (int i = 0; i < 3; i++) l.tile[i] = {ACTIONS[i].along - TILE_W / 2, buttons_above ? 8 : h - 8 - TILE_H, TILE_W, TILE_H};
+  } else {
+    const int w = 240;
+    bool buttons_right = rotation == 1;
+    int tile_x = buttons_right ? w - TILE_MARGIN - TILE_PORTRAIT_W : TILE_MARGIN;
+    int col_x = buttons_right ? TILE_MARGIN : tile_x + TILE_PORTRAIT_W + 6;
+    l.name = {col_x, 14, COLUMN_W, 100};
+    l.banner = {col_x, 118, COLUMN_W, 150};
+    l.bar = {0, 0, w, BAR_H};  // across the top, clear of the tiles (which start at y = 24)
+    l.id_x = col_x + COLUMN_W;
+    l.id_y = 3;
+    l.id_datum = top_right;
+    for (int i = 0; i < 3; i++) l.tile[i] = {tile_x, ACTIONS[i].along - TILE_PORTRAIT_H / 2, TILE_PORTRAIT_W, TILE_PORTRAIT_H};
+  }
+  return l;
+}
+
+Layout lay = layoutFor(0);
+
+// The action under a physical button (0 = A .. 2 = C) with the board held as it is now, and back.
+// Held with the buttons on the right or above, A is the last one in reading order, so it mixes.
+int actionFor(int button) { return lay.flipped ? 2 - button : button; }
+
 // ---- drawing ---------------------------------------------------------------
 
-// The device id, tiny, in the top right corner. Nothing until the app has handed one out.
+// Word-wraps `text` into lines no wider than `width` in the current font. False if a single word is
+// wider than that on its own.
+bool wrapText(const String& text, int width, std::vector<String>& lines) {
+  lines.clear();
+  String line;
+  int pos = 0, n = text.length();
+  while (pos < n) {
+    int sp = text.indexOf(' ', pos);
+    String word = sp < 0 ? text.substring(pos) : text.substring(pos, sp);
+    pos = sp < 0 ? n : sp + 1;
+    if (!word.length()) continue;
+    String joined = line.length() ? line + " " + word : word;
+    if (line.length() && M5.Display.textWidth(joined) > width) {
+      lines.push_back(line);
+      line = word;
+    } else {
+      line = joined;
+    }
+  }
+  if (line.length() || lines.empty()) lines.push_back(line);
+  for (auto& l : lines) {
+    if (M5.Display.textWidth(l) > width) return false;
+  }
+  return true;
+}
+
+// Draws `text` centred in `r` (minus `pad` on each side), in the first of `fonts` that fits on at most
+// `max_lines` lines. If none does it's one line in the last font, clipped to `r`.
+void drawFitted(const String& text, const Rect& r, int pad, const lgfx::IFont* const* fonts, int n_fonts, int max_lines,
+                uint16_t color) {
+  auto& d = M5.Display;
+  std::vector<String> lines;
+  bool fits = false;
+  for (int f = 0; f < n_fonts && !fits; f++) {
+    d.setFont(fonts[f]);
+    fits = wrapText(text, r.w - 2 * pad, lines) && (int)lines.size() <= max_lines;
+  }
+  if (!fits) lines.assign(1, text);
+  int fh = d.fontHeight();
+  int y = r.y + (r.h - fh * (int)lines.size()) / 2 + fh / 2;
+  d.setClipRect(r.x, r.y, r.w, r.h);
+  d.setTextColor(color, COLOR_BG);
+  d.setTextDatum(middle_center);
+  for (auto& l : lines) {
+    d.drawString(l, r.x + r.w / 2, y);
+    y += fh;
+  }
+  d.clearClipRect();
+}
+
+// The bar's colours by air quality: fixed green/yellow/orange/red, a neutral grey while the index is
+// still being learned. {background, text}
+void climateColors(int air, uint16_t& bg, uint16_t& fg) {
+  switch (air) {
+    case 1: bg = rgb(60, 200, 110); fg = rgb(8, 40, 20); break;
+    case 2: bg = rgb(240, 214, 60); fg = rgb(50, 40, 0); break;
+    case 3: bg = rgb(240, 150, 50); fg = rgb(50, 24, 0); break;
+    case 4: bg = rgb(220, 60, 60); fg = rgb(255, 255, 255); break;
+    default: bg = COLOR_IDLE; fg = COLOR_TEXT; break;
+  }
+}
+
+// The name's area: `lay.name`, less the climate bar's share of it while the bar is up.
+Rect nameRect() {
+  Rect r = lay.name;
+  if (!climate.show) return r;
+  if (lay.bar.y == 0) {
+    int top = max(r.y, BAR_H);
+    r.h -= top - r.y;
+    r.y = top;
+  } else {
+    r.h = min(r.h, lay.bar.y - r.y);
+  }
+  return r;
+}
+
+// The device id, tiny, in the corner away from the buttons, or on the climate bar when that is up.
+// Nothing until the app has handed one out.
 void drawShortId() {
   if (!short_id) return;
   auto& d = M5.Display;
+  uint16_t bg = COLOR_BG, fg = COLOR_DIM;
   char buf[8];
   snprintf(buf, sizeof buf, "%05ld", (long)short_id);
   d.setFont(&fonts::Font0);  // 6x8 px
-  d.setTextColor(COLOR_DIM, COLOR_BG);
-  d.setTextDatum(top_right);
-  d.drawString(buf, d.width() - 3, 3);
+  if (climate.show) {
+    climateColors(climate.air, bg, fg);
+    d.setTextColor(fg, bg);
+    d.setTextDatum(middle_right);
+    d.drawString(buf, lay.bar.x + lay.bar.w - 4, lay.bar.y + BAR_H / 2);
+    return;
+  }
+  d.setTextColor(fg, bg);
+  d.setTextDatum(lay.id_datum);
+  d.drawString(buf, lay.id_x, lay.id_y);
+}
+
+// The strip along the screen's far edge while a room sensor is online: coloured by air quality, the
+// temperature in its left corner. The sensor is on this board, so "online" is whether it is answering.
+void drawClimateBar() {
+  if (!climate.show) return;
+  auto& d = M5.Display;
+  uint16_t bg, fg;
+  climateColors(climate.air, bg, fg);
+  d.fillRect(lay.bar.x, lay.bar.y, lay.bar.w, lay.bar.h, bg);
+  char buf[12];
+  snprintf(buf, sizeof buf, "%.1f°C", climate.temperature_c);
+  d.setFont(&fonts::lgfxJapanGothic_16);
+  d.setTextColor(fg, bg);
+  d.setTextDatum(middle_left);
+  d.drawString(buf, lay.bar.x + 6, lay.bar.y + BAR_H / 2);
+  drawShortId();
 }
 
 void drawName() {
   auto& d = M5.Display;
-  d.fillRect(0, 0, d.width(), 56, COLOR_BG);
-  d.setTextColor(COLOR_TEXT, COLOR_BG);
-  d.setTextDatum(middle_center);
-  const lgfx::IFont* fonts[] = {&fonts::lgfxJapanGothic_32, &fonts::lgfxJapanGothic_24, &fonts::lgfxJapanGothic_16};
+  d.fillRect(lay.bar.x, lay.bar.y, lay.bar.w, lay.bar.h, COLOR_BG);  // the bar, if it was up
+  d.fillRect(lay.name.x, lay.name.y, lay.name.w, lay.name.h, COLOR_BG);
+  static const lgfx::IFont* const wide[] = {&fonts::lgfxJapanGothic_32, &fonts::lgfxJapanGothic_24, &fonts::lgfxJapanGothic_16};
+  static const lgfx::IFont* const narrow[] = {&fonts::lgfxJapanGothic_24, &fonts::lgfxJapanGothic_20, &fonts::lgfxJapanGothic_16};
   String text = child_name.length() ? child_name : String("Trygg");
-  for (auto font : fonts) {
-    d.setFont(font);
-    if (d.textWidth(text) <= d.width() - 16) break;
-  }
-  d.drawString(text, d.width() / 2, 28);
-  drawShortId();
+  Rect r = nameRect();
+  if (lay.portrait) drawFitted(text, r, 0, narrow, 3, 2, COLOR_TEXT);
+  else drawFitted(text, r, 8, wide, 3, 1, COLOR_TEXT);
+  if (climate.show) drawClimateBar();
+  else drawShortId();
 }
 
-// One line under the name: what just happened, or the connection state.
+// Brings the climate bar up to date: appears, disappears or recolours as the sensor's state changes.
+void updateClimateBar() {
+  static bool shown = false;
+  static int shown_air = -1;
+  static int shown_tenths = 0;
+  int tenths = (int)lroundf(climate.temperature_c * 10);
+  if (climate.show != shown) {
+    shown = climate.show;
+    shown_air = climate.air;
+    shown_tenths = tenths;
+    drawName();  // the name gives up room to the bar, so it is redrawn with it
+  } else if (shown && (climate.air != shown_air || tenths != shown_tenths)) {
+    shown_air = climate.air;
+    shown_tenths = tenths;
+    drawClimateBar();
+  }
+}
+
+// One line under the name: what just happened, or the connection state. A few short lines when the
+// board is on its side and there is little room.
 void drawBanner(const String& text, uint16_t color) {
   shown_banner = text;
   auto& d = M5.Display;
-  d.fillRect(0, 60, d.width(), 44, COLOR_BG);
-  d.setTextColor(color, COLOR_BG);
-  d.setTextDatum(middle_center);
-  d.setFont(&fonts::lgfxJapanGothic_20);
-  if (d.textWidth(text) > d.width() - 8) d.setFont(&fonts::lgfxJapanGothic_16);
-  d.drawString(text, d.width() / 2, 82);
+  d.fillRect(lay.banner.x, lay.banner.y, lay.banner.w, lay.banner.h, COLOR_BG);
+  static const lgfx::IFont* const sizes[] = {&fonts::lgfxJapanGothic_20, &fonts::lgfxJapanGothic_16};
+  drawFitted(text, lay.banner, lay.portrait ? 0 : 4, sizes, 2, lay.portrait ? 5 : 1, color);
 }
 
 void drawTile(int i, uint16_t border) {
   auto& d = M5.Display;
   const Action& a = ACTIONS[i];
-  int x = a.center_x - TILE_W / 2;
-  d.fillRoundRect(x, TILE_Y, TILE_W, TILE_H, 10, COLOR_BG);
-  d.drawRoundRect(x, TILE_Y, TILE_W, TILE_H, 10, border);
-  d.drawRoundRect(x + 1, TILE_Y + 1, TILE_W - 2, TILE_H - 2, 9, border);
-  d.pushImage(a.center_x - ICON_SIZE / 2, TILE_Y + 10, ICON_SIZE, ICON_SIZE, a.icon);
+  const Rect& t = lay.tile[i];
+  d.fillRoundRect(t.x, t.y, t.w, t.h, 10, COLOR_BG);
+  d.drawRoundRect(t.x, t.y, t.w, t.h, 10, border);
+  d.drawRoundRect(t.x + 1, t.y + 1, t.w - 2, t.h - 2, 9, border);
   d.setTextColor(COLOR_TEXT, COLOR_BG);
   d.setTextDatum(middle_center);
-  d.setFont(&fonts::lgfxJapanGothic_20);
-  d.drawString(a.label, a.center_x, TILE_Y + 96);
+  if (lay.portrait) {
+    d.pushImage(t.x + 8, t.y + (t.h - ICON_SIZE) / 2, ICON_SIZE, ICON_SIZE, a.icon);
+    d.setFont(&fonts::lgfxJapanGothic_16);
+    d.drawString(a.label, t.x + 8 + ICON_SIZE + (t.w - 8 - ICON_SIZE) / 2, t.y + t.h / 2);
+  } else {
+    d.pushImage(t.x + (t.w - ICON_SIZE) / 2, t.y + 10, ICON_SIZE, ICON_SIZE, a.icon);
+    d.setFont(&fonts::lgfxJapanGothic_20);
+    d.drawString(a.label, t.x + t.w / 2, t.y + 96);
+  }
 }
 
 void drawAll() {
@@ -292,15 +505,19 @@ String localTime() {
 // Takes over the whole screen, all green, once an entry is logged.
 void drawLogged(const Action& a, const String& time) {
   auto& d = M5.Display;
+  // Centred on the screen, so the same whichever way up it is held; on its side there's more height.
+  int icon_y = lay.portrait ? 36 : 14, label_y = lay.portrait ? 170 : 140, time_y = lay.portrait ? 250 : 196;
   d.fillScreen(COLOR_OK_BG);
-  d.pushImage(d.width() / 2 - ICON_BIG_SIZE / 2, 14, ICON_BIG_SIZE, ICON_BIG_SIZE, a.icon_big);
+  d.pushImage(d.width() / 2 - ICON_BIG_SIZE / 2, icon_y, ICON_BIG_SIZE, ICON_BIG_SIZE, a.icon_big);
   d.setTextColor(COLOR_TEXT, COLOR_OK_BG);
   d.setTextDatum(middle_center);
+  String label = String(a.label) + " logged";
   d.setFont(&fonts::lgfxJapanGothic_32);
-  d.drawString(String(a.label) + " logged", d.width() / 2, 140);
+  if (d.textWidth(label) > d.width() - 8) d.setFont(&fonts::lgfxJapanGothic_24);
+  d.drawString(label, d.width() / 2, label_y);
   if (time.length()) {
     d.setFont(&fonts::Font7);  // big 7-segment digits
-    d.drawString(time, d.width() / 2, 196);
+    d.drawString(time, d.width() / 2, time_y);
   }
 }
 
@@ -313,15 +530,20 @@ void fitFont(const String& text, int width) {
   }
 }
 
-// The child picker: ▲ / OK / ▼ above the three buttons.
+// The child picker: ▲ / OK / ▼ beside the three buttons, each over its own button.
 void drawList() {
   auto& d = M5.Display;
   int n = children.size();
+  // Rows fill the screen minus the strip the arrows sit in, which is on the buttons' side.
+  int row_x = lay.portrait ? (lay.rotation == 1 ? 10 : 56) : 12;
+  int row_w = lay.portrait ? d.width() - 66 : d.width() - 24;
+  int arrow_c = lay.portrait ? (lay.rotation == 1 ? d.width() - 28 : 28) : (lay.rotation == 2 ? 18 : 222);
+  int title_y = lay.rotation == 2 ? 224 : 16;
   d.fillScreen(COLOR_BG);
   d.setTextColor(COLOR_DIM, COLOR_BG);
   d.setTextDatum(middle_center);
   d.setFont(&fonts::lgfxJapanGothic_20);
-  d.drawString("Choose child", d.width() / 2, 16);
+  d.drawString("Choose child", row_x + row_w / 2, title_y);
 
   int top = max(0, min(list_sel - LIST_ROWS / 2, n - LIST_ROWS));
   for (int r = 0; r < LIST_ROWS && top + r < n; r++) {
@@ -329,22 +551,28 @@ void drawList() {
     int y = 34 + r * 34;
     bool sel = idx == list_sel;
     if (sel) {
-      d.fillRoundRect(12, y, d.width() - 24, 32, 8, COLOR_IDLE);
-      d.drawRoundRect(12, y, d.width() - 24, 32, 8, COLOR_BUSY);
+      d.fillRoundRect(row_x, y, row_w, 32, 8, COLOR_IDLE);
+      d.drawRoundRect(row_x, y, row_w, 32, 8, COLOR_BUSY);
     }
     d.setTextColor(sel ? COLOR_TEXT : COLOR_DIM, sel ? COLOR_IDLE : COLOR_BG);
     d.setTextDatum(middle_left);
-    fitFont(children[idx].name, d.width() - 80);
-    d.drawString(children[idx].name, 28, y + 16);
-    if (idx == current) d.fillCircle(d.width() - 30, y + 16, 5, COLOR_OK);
+    fitFont(children[idx].name, row_w - 56);
+    d.drawString(children[idx].name, row_x + 16, y + 16);
+    if (idx == current) d.fillCircle(row_x + row_w - 18, y + 16, 5, COLOR_OK);
   }
 
-  d.fillTriangle(ACTIONS[0].center_x, 214, ACTIONS[0].center_x - 10, 230, ACTIONS[0].center_x + 10, 230, COLOR_TEXT);
-  d.fillTriangle(ACTIONS[2].center_x, 230, ACTIONS[2].center_x - 10, 214, ACTIONS[2].center_x + 10, 214, COLOR_TEXT);
+  // Reading order: the first action's button is ▲, the last one's ▼, the middle one's OK.
+  int ax[3], ay[3];
+  for (int i = 0; i < 3; i++) {
+    ax[i] = lay.portrait ? arrow_c : ACTIONS[i].along;
+    ay[i] = lay.portrait ? ACTIONS[i].along : arrow_c;
+  }
+  d.fillTriangle(ax[0], ay[0] - 8, ax[0] - 10, ay[0] + 8, ax[0] + 10, ay[0] + 8, COLOR_TEXT);
+  d.fillTriangle(ax[2], ay[2] + 8, ax[2] - 10, ay[2] - 8, ax[2] + 10, ay[2] - 8, COLOR_TEXT);
   d.setTextColor(COLOR_TEXT, COLOR_BG);
   d.setTextDatum(middle_center);
   d.setFont(&fonts::lgfxJapanGothic_20);
-  d.drawString("OK", ACTIONS[1].center_x, 222);
+  d.drawString("OK", ax[1], ay[1]);
 }
 
 void showBanner(const String& text, uint16_t color, unsigned long ms = 0) {
@@ -690,16 +918,29 @@ void closeList(bool apply) {
 
 // ---- sensor (runs on the UI task) ----------------------------------------------
 
+#ifndef BME68X_USE_FPU
+#error "the BME68x driver must report floating point values"
+#endif
+
 struct {
   bme68x_dev dev;
   bme68x_conf conf;
   bme68x_heatr_conf heatr;
+  bsec_bme_settings_t settings;  // what BSEC last asked for
+  Sample latest;                 // the newest outputs, merged as BSEC delivers them
+  bool have_temperature = false;
   bool present = false;
   bool measuring = false;
   int fails = 0;
-  unsigned long next_at = 0;   // when to look for the sensor / take the next sample (0: now)
-  unsigned long ready_at = 0;  // when the running measurement is done
+  int64_t control_ns = 0;       // when BSEC asked for the running measurement
+  unsigned long next_at = 0;    // when to look for the sensor again (0: now)
+  unsigned long ready_at = 0;   // when the running measurement is done
+  unsigned long posted_at = 0;  // when a sample was last handed to the sync task (0: never)
+  unsigned long saved_at = 0;   // when BSEC's state was last stored (0: not since boot)
 } env;
+
+uint8_t* bsec_inst = nullptr;
+uint8_t bsec_work[BSEC_MAX_WORKBUFFER_SIZE];
 
 int8_t sensorRead(uint8_t reg, uint8_t* data, uint32_t len, void*) {
   return M5.Ex_I2C.readRegister(SENSOR_ADDR, reg, data, len, SENSOR_I2C_HZ) ? BME68X_INTF_RET_SUCCESS : -1;
@@ -714,6 +955,73 @@ void sensorDelay(uint32_t us, void*) {
   else delayMicroseconds(us);
 }
 
+// BSEC's clock: nanoseconds since boot, which never wraps in practice.
+int64_t bsecNowNs() { return esp_timer_get_time() * 1000LL; }
+
+// What BSEC has learned about this room (its baseline) survives a reboot in flash. A state saved
+// by another BSEC version is refused by the library, and then it simply starts over.
+void bsecSaveState() {
+  uint8_t state[BSEC_MAX_STATE_BLOB_SIZE];
+  uint32_t n = 0;
+  if (bsec_get_state_m(bsec_inst, 0, state, sizeof(state), bsec_work, sizeof(bsec_work), &n) != BSEC_OK || !n) return;
+  Preferences prefs;
+  prefs.begin("trygg", false);
+  prefs.putBytes("bsec", state, n);
+  prefs.end();
+  env.saved_at = millis() | 1;
+}
+
+bool bsecBegin() {
+  if (!bsec_inst) bsec_inst = (uint8_t*)malloc(bsec_get_instance_size_m());
+  if (!bsec_inst || bsec_init_m(bsec_inst) != BSEC_OK) {
+    Serial.println("BSEC: init failed");
+    return false;
+  }
+
+  uint8_t state[BSEC_MAX_STATE_BLOB_SIZE];
+  Preferences prefs;
+  prefs.begin("trygg", true);
+  size_t n = prefs.getBytesLength("bsec");
+  if (n > 0 && n <= sizeof(state)) prefs.getBytes("bsec", state, n);
+  else n = 0;
+  prefs.end();
+  if (n && bsec_set_state_m(bsec_inst, state, n, bsec_work, sizeof(bsec_work)) != BSEC_OK) {
+    Serial.println("BSEC: saved state refused, starting over");
+    if (bsec_init_m(bsec_inst) != BSEC_OK) return false;
+  }
+
+  // Static IAQ is the variant for a sensor that stays in one room. Compensated temperature and humidity
+  // take out the sensor's own heat; the raw pressure and gas resistance ride along.
+  const uint8_t wanted[] = {BSEC_OUTPUT_STATIC_IAQ,
+                            BSEC_OUTPUT_CO2_EQUIVALENT,
+                            BSEC_OUTPUT_BREATH_VOC_EQUIVALENT,
+                            BSEC_OUTPUT_SENSOR_HEAT_COMPENSATED_TEMPERATURE,
+                            BSEC_OUTPUT_SENSOR_HEAT_COMPENSATED_HUMIDITY,
+                            BSEC_OUTPUT_RAW_PRESSURE,
+                            BSEC_OUTPUT_RAW_GAS};
+  bsec_sensor_configuration_t subscribe[sizeof(wanted)];
+  for (size_t i = 0; i < sizeof(wanted); i++) {
+    subscribe[i].sensor_id = wanted[i];
+    subscribe[i].sample_rate = BSEC_SAMPLE_RATE_LP;
+  }
+  bsec_sensor_configuration_t needed[BSEC_MAX_PHYSICAL_SENSOR];
+  uint8_t n_needed = BSEC_MAX_PHYSICAL_SENSOR;
+  bsec_library_return_t sub = bsec_update_subscription_m(bsec_inst, subscribe, sizeof(wanted), needed, &n_needed);
+  // BSEC reports errors as negative codes and warnings as positive ones; a warning (such as 14, the
+  // requested rate differing from the library's configured one) still leaves a working subscription.
+  if (sub < BSEC_OK) {
+    Serial.printf("BSEC: subscription failed (%d)\n", (int)sub);
+    return false;
+  }
+  if (sub > BSEC_OK) Serial.printf("BSEC: subscription warning (%d)\n", (int)sub);
+
+  memset(&env.settings, 0, sizeof(env.settings));  // next_call 0: ask BSEC what to do right away
+  memset(&env.latest, 0, sizeof(env.latest));
+  env.have_temperature = false;
+  env.saved_at = 0;
+  return true;
+}
+
 bool sensorBegin() {
   M5.Ex_I2C.begin();
   env.dev = {};
@@ -722,30 +1030,113 @@ bool sensorBegin() {
   env.dev.write = sensorWrite;
   env.dev.delay_us = sensorDelay;
   env.dev.amb_temp = 25;
-  if (bme68x_init(&env.dev) != BME68X_OK) return false;
-
+  int8_t rc = bme68x_init(&env.dev);
+  if (rc != BME68X_OK) {
+    Serial.printf("ENV Pro: bme68x_init failed (%d)\n", (int)rc);
+    return false;
+  }
   env.conf = {};
-  env.conf.os_hum = BME68X_OS_2X;
-  env.conf.os_temp = BME68X_OS_8X;
-  env.conf.os_pres = BME68X_OS_4X;
   env.conf.filter = BME68X_FILTER_OFF;
   env.conf.odr = BME68X_ODR_NONE;
   env.heatr = {};
-  env.heatr.enable = BME68X_ENABLE;
-  env.heatr.heatr_temp = HEATER_TEMP_C;
-  env.heatr.heatr_dur = HEATER_MS;
-  return bme68x_set_conf(&env.conf, &env.dev) == BME68X_OK &&
-         bme68x_set_heatr_conf(BME68X_FORCED_MODE, &env.heatr, &env.dev) == BME68X_OK;
+  return bsecBegin();
 }
 
-// Starts one forced-mode measurement; the result is collected once it is done, so the buttons
-// are never held up by the sensor (the gas heater alone takes 150 ms).
+// Starts the forced-mode measurement BSEC asked for; the result is collected once it is done, so
+// the buttons are never held up by the sensor (the gas heater alone takes 150 ms).
 bool sensorStart() {
+  const bsec_bme_settings_t& s = env.settings;
+  // BSEC's oversampling codes (0-5) are the driver's BME68X_OS_* values.
+  env.conf.os_hum = s.humidity_oversampling;
+  env.conf.os_temp = s.temperature_oversampling;
+  env.conf.os_pres = s.pressure_oversampling;
+  env.heatr.enable = s.run_gas ? BME68X_ENABLE : BME68X_DISABLE;
+  env.heatr.heatr_temp = s.heater_temperature;
+  env.heatr.heatr_dur = s.heater_duration;
+  if (bme68x_set_conf(&env.conf, &env.dev) != BME68X_OK) return false;
+  if (bme68x_set_heatr_conf(BME68X_FORCED_MODE, &env.heatr, &env.dev) != BME68X_OK) return false;
   if (bme68x_set_op_mode(BME68X_FORCED_MODE, &env.dev) != BME68X_OK) return false;
-  uint32_t us = bme68x_get_meas_dur(BME68X_FORCED_MODE, &env.conf, &env.dev) + (uint32_t)HEATER_MS * 1000;
+  uint32_t us = bme68x_get_meas_dur(BME68X_FORCED_MODE, &env.conf, &env.dev) + (uint32_t)s.heater_duration * 1000;
   env.ready_at = millis() + us / 1000 + 5;
   env.measuring = true;
   return true;
+}
+
+// Hands one finished measurement to BSEC and keeps the outputs that come back.
+bool bsecProcess(const bme68x_data& d) {
+  const uint32_t want = env.settings.process_data;
+  auto wants = [want](int input) { return (want & (1u << (input - 1))) != 0; };
+  bsec_input_t in[BSEC_MAX_PHYSICAL_SENSOR];
+  uint8_t n_in = 0;
+  auto add = [&](uint8_t id, float value) {
+    in[n_in].sensor_id = id;
+    in[n_in].signal = value;
+    in[n_in].signal_dimensions = 1;
+    in[n_in].time_stamp = env.control_ns;
+    n_in++;
+  };
+  if (wants(BSEC_INPUT_HEATSOURCE)) add(BSEC_INPUT_HEATSOURCE, SENSOR_TEMP_OFFSET_C);
+  if (wants(BSEC_INPUT_TEMPERATURE)) add(BSEC_INPUT_TEMPERATURE, d.temperature);
+  if (wants(BSEC_INPUT_HUMIDITY)) add(BSEC_INPUT_HUMIDITY, d.humidity);
+  if (wants(BSEC_INPUT_PRESSURE)) add(BSEC_INPUT_PRESSURE, d.pressure);  // Pa, as the driver reports it and BSEC expects
+  if (wants(BSEC_INPUT_GASRESISTOR)) add(BSEC_INPUT_GASRESISTOR, d.gas_resistance);
+  if (!n_in) return true;
+
+  bsec_output_t out[BSEC_NUMBER_OUTPUTS];
+  uint8_t n_out = BSEC_NUMBER_OUTPUTS;
+  if (bsec_do_steps_m(bsec_inst, in, n_in, out, &n_out) < BSEC_OK) return false;
+
+  Sample& l = env.latest;
+  for (uint8_t i = 0; i < n_out; i++) {
+    switch (out[i].sensor_id) {
+      case BSEC_OUTPUT_STATIC_IAQ:
+        l.iaq = out[i].signal;
+        l.iaq_accuracy = out[i].accuracy;
+        l.has_iaq = true;
+        break;
+      case BSEC_OUTPUT_CO2_EQUIVALENT: l.co2_ppm = out[i].signal; break;
+      case BSEC_OUTPUT_BREATH_VOC_EQUIVALENT: l.voc_ppm = out[i].signal; break;
+      case BSEC_OUTPUT_SENSOR_HEAT_COMPENSATED_TEMPERATURE:
+        l.temperature_c = out[i].signal;
+        env.have_temperature = true;
+        break;
+      case BSEC_OUTPUT_SENSOR_HEAT_COMPENSATED_HUMIDITY: l.humidity_pct = out[i].signal; break;
+      case BSEC_OUTPUT_RAW_PRESSURE: l.pressure_hpa = out[i].signal / 100.0f; break;  // BSEC's Pa
+      case BSEC_OUTPUT_RAW_GAS:
+        l.gas_ohms = out[i].signal;
+        l.has_gas = true;
+        break;
+    }
+  }
+  return true;
+}
+
+// Posts the newest outputs every SENSOR_PERIOD_MS, and files BSEC's state away once it is calibrated.
+void sensorPublish() {
+  unsigned long now = millis();
+  if (!env.have_temperature) return;
+  if (env.latest.has_iaq && env.latest.iaq_accuracy >= 3 && (!env.saved_at || now - env.saved_at > BSEC_SAVE_MS))
+    bsecSaveState();
+  if (env.posted_at && now - env.posted_at < SENSOR_PERIOD_MS) return;
+  env.posted_at = now | 1;
+  Sample s = env.latest;
+  s.at = clockSynced() ? time(nullptr) : 0;
+  Lock lock;
+  sample = s;
+  sample_ready = true;
+}
+
+// Hands the newest outputs to the climate bar on the screen.
+void sensorClimate() {
+  const Sample& l = env.latest;
+  climate.show = env.have_temperature;
+  climate.temperature_c = l.temperature_c;
+  // BSEC's index is only trusted once it has begun to calibrate (accuracy >= 1).
+  if (!l.has_iaq || l.iaq_accuracy < 1) climate.air = 0;
+  else if (l.iaq <= 100) climate.air = 1;
+  else if (l.iaq <= 150) climate.air = 2;
+  else if (l.iaq <= 200) climate.air = 3;
+  else climate.air = 4;
 }
 
 bool sensorCollect() {
@@ -753,35 +1144,31 @@ bool sensorCollect() {
   uint8_t n = 0;
   if (bme68x_get_data(BME68X_FORCED_MODE, &data, &n, &env.dev) != BME68X_OK || n == 0) return false;
   if (!(data.status & BME68X_NEW_DATA_MSK)) return false;
-
-  Sample s;
-  s.temperature_c = data.temperature;
-  s.humidity_pct = data.humidity;
-  s.pressure_hpa = data.pressure / 100.0f;  // the driver reports Pa
-  s.has_gas = (data.status & BME68X_GASM_VALID_MSK) && (data.status & BME68X_HEAT_STAB_MSK);
-  s.gas_ohms = data.gas_resistance;
-  s.at = clockSynced() ? time(nullptr) : 0;
-  Lock lock;
-  sample = s;
-  sample_ready = true;
+  if (!(data.status & BME68X_GASM_VALID_MSK)) return true;  // BSEC wants gas readings that took
+  if (!bsecProcess(data)) return false;
+  sensorClimate();
+  sensorPublish();
   return true;
 }
 
-// Called every pass of loop(): finds the sensor (so it can be plugged in after boot), starts a
-// measurement every SENSOR_PERIOD_MS and hands the result to the sync task.
+void sensorLost(unsigned long now) {
+  if (++env.fails < SENSOR_MAX_FAILS) return;
+  Serial.println("ENV Pro stopped answering");
+  env.present = false;
+  climate.show = false;
+  env.fails = 0;
+  env.next_at = (now + SENSOR_RETRY_MS) | 1;
+}
+
+// Called every pass of loop(): finds the sensor (so it can be plugged in after boot), does what BSEC
+// asks for when it asks, and hands the outputs to the sync task.
 void sensorTick() {
   unsigned long now = millis();
   if (env.measuring) {
     if (now < env.ready_at) return;
     env.measuring = false;
-    if (sensorCollect()) {
-      env.fails = 0;
-    } else if (++env.fails >= SENSOR_MAX_FAILS) {
-      Serial.println("ENV Pro stopped answering");
-      env.present = false;
-      env.fails = 0;
-      env.next_at = (now + SENSOR_RETRY_MS) | 1;
-    }
+    if (sensorCollect()) env.fails = 0;
+    else sensorLost(now);
     return;
   }
   if (env.next_at && now < env.next_at) return;
@@ -792,14 +1179,19 @@ void sensorTick() {
       env.next_at = (now + SENSOR_RETRY_MS) | 1;
       return;
     }
+    env.next_at = 0;
     Serial.println("ENV Pro found");
   }
-  env.next_at = (now + SENSOR_PERIOD_MS) | 1;
-  if (!sensorStart() && ++env.fails >= SENSOR_MAX_FAILS) {
-    env.present = false;
-    env.fails = 0;
-    env.next_at = (now + SENSOR_RETRY_MS) | 1;
+
+  int64_t ns = bsecNowNs();
+  if (ns < env.settings.next_call) return;
+  if (bsec_sensor_control_m(bsec_inst, ns, &env.settings) < BSEC_OK) {
+    sensorLost(now);
+    return;
   }
+  if (!env.settings.trigger_measurement || env.settings.op_mode != BME68X_FORCED_MODE) return;
+  env.control_ns = ns;
+  if (!sensorStart()) sensorLost(now);
 }
 
 // ---- syncing (runs on the sync task) -----------------------------------------
@@ -888,10 +1280,17 @@ bool deliverSample() {
   doc["humidity_pct"] = s.humidity_pct;
   doc["pressure_hpa"] = s.pressure_hpa;
   if (s.has_gas) doc["gas_ohms"] = s.gas_ohms;
+  if (s.has_iaq) {
+    doc["iaq"] = s.iaq;
+    doc["iaq_accuracy"] = s.iaq_accuracy;
+    doc["co2_ppm"] = s.co2_ppm;
+    doc["voc_ppm"] = s.voc_ppm;
+  }
   if (s.at) doc["measured_at"] = isoAt(s.at);
   String body, response;
   serializeJson(doc, body);
   int status = request("POST", "/api/v1/devices/" + device_id + "/readings", body, response);
+  Serial.printf("Reading posted: HTTP %d\n", status);
   if (status == 200 || status == 201) {
     adoptShortId(response);
     return true;
@@ -950,6 +1349,7 @@ void runSync() {
   }
   syncing = true;
   bool ok = wifiUp();
+  if (!ok) Serial.printf("Sync: WiFi/clock not ready (wifi %d, clock %d)\n", (int)WiFi.status(), (int)clockSynced());
   bool refreshed = false;
   bool update_checked = false;
   while (ok) {
@@ -1077,6 +1477,8 @@ void setup() {
   WiFi.setAutoReconnect(true);
   device_id = WiFi.macAddress();
   xTaskCreatePinnedToCore(syncTask, "sync", 24576, nullptr, 1, &sync_task, 0);  // TLS + the updater need room
+  M5.Display.setRotation((SCREEN_ROTATION + 1) & 3);  // our 0 is the Basic panel's default, M5GFX's 1
+  lay = layoutFor(SCREEN_ROTATION);
   drawAll();
   kickSync(true);  // the first children fetch
 }
@@ -1125,8 +1527,9 @@ void loop() {
       if (!btn(i).wasPressed()) continue;
       consumed[i] = true;  // none of these may log when let go
       list_until = millis() + LIST_TIMEOUT_MS;
-      if (i == 0) moved = -1;
-      else if (i == 2) moved = 1;
+      int a = actionFor(i);  // ▲ is the first in reading order, ▼ the last
+      if (a == 0) moved = -1;
+      else if (a == 2) moved = 1;
       else select = true;
     }
     int n = children.size();
@@ -1147,14 +1550,15 @@ void loop() {
   // HOLD_MS acts at once, and its release is swallowed.
   for (int i = 0; i < 3; i++) {
     auto& b = btn(i);
+    int a = actionFor(i);  // what this button is, as the screen shows it
     if (b.wasPressed()) consumed[i] = false;
     if (!consumed[i] && b.isPressed() && b.pressedFor(HOLD_MS)) {
       consumed[i] = true;
-      if (i == 1) openList();
-      else cycleChild(i == 0 ? -1 : 1);
+      if (a == 1) openList();
+      else cycleChild(a == 0 ? -1 : 1);
     }
     if (b.wasReleased()) {
-      if (!consumed[i]) press(i);
+      if (!consumed[i]) press(a);
       consumed[i] = false;
     }
     if (logged_until || list_open) break;
@@ -1167,6 +1571,7 @@ void loop() {
       short_id_dirty = false;
       drawName();
     }
+    updateClimateBar();
     showSyncResults();
     updateIdleBanner();
   }

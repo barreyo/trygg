@@ -92,9 +92,11 @@ defmodule TryggWeb do
       import TryggWeb.ReportComponents
       import TryggWeb.RhythmComponents
       import TryggWeb.SleepPlanComponents
+      import TryggWeb.SleepScheduleComponents
       import TryggWeb.SleepPlaybooksComponents
       import TryggWeb.SleepToolkitComponents
       import TryggWeb.SkeletonComponents
+      import TryggWeb.WrappedComponents
       import TryggWeb.GrowthComponents, only: [trend_chart: 1]
 
       # Common modules used in templates

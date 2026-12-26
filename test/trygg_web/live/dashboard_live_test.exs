@@ -237,6 +237,37 @@ defmodule TryggWeb.DashboardLiveTest do
       assert [%{type: :diaper}] = Log.list_entries(scope, child)
     end
 
+    test "the diaper card shows how long ago the last poo was", %{
+      conn: conn,
+      scope: scope,
+      child: child
+    } do
+      ago = fn hours -> DateTime.add(DateTime.utc_now(), -hours * 3600, :second) end
+
+      for {kind, hours} <- [{"poo", 5}, {"pee", 1}] do
+        Trygg.LogFixtures.entry_fixture(scope, child, %{
+          "started_at" => ago.(hours),
+          "data" => %{"kind" => kind}
+        })
+      end
+
+      {:ok, lv, _html} = live_loaded(conn, ~p"/c/#{child}")
+
+      assert lv |> element("#glance-diaper") |> render() =~ "💩 5h ago"
+    end
+
+    test "the diaper card says so when there has been no poo yet", %{
+      conn: conn,
+      scope: scope,
+      child: child
+    } do
+      Trygg.LogFixtures.entry_fixture(scope, child, %{"data" => %{"kind" => "pee"}})
+
+      {:ok, lv, _html} = live_loaded(conn, ~p"/c/#{child}")
+
+      assert lv |> element("#glance-diaper") |> render() =~ "no poo yet"
+    end
+
     test "a past diaper can be logged through the sheet", %{
       conn: conn,
       scope: scope,
@@ -941,6 +972,51 @@ defmodule TryggWeb.DashboardLiveTest do
       # The pull-to-refresh gesture pushes "refresh"; the stream is rebuilt.
       html = render_hook(lv, "refresh", %{})
       refute html =~ "Pee diaper"
+    end
+  end
+
+  describe "time format" do
+    setup %{conn: conn} do
+      %{conn: conn, user: user, scope: scope} = register_and_log_in_user(%{conn: conn})
+      child = child_fixture(scope)
+
+      # Early afternoon in the child's zone, an hour ago, so the entry is on
+      # today's list and its clock is distinguishable between formats.
+      noon =
+        Trygg.Families.Child.at_local(
+          child,
+          Trygg.Families.Child.local_today(child),
+          ~T[13:07:00]
+        )
+
+      started =
+        if DateTime.compare(noon, DateTime.utc_now()) == :gt,
+          do: DateTime.add(noon, -86_400),
+          else: noon
+
+      {:ok, _} =
+        Log.create_entry(scope, child, :diaper, %{
+          "started_at" => started,
+          "data" => %{"kind" => "pee"}
+        })
+
+      %{conn: conn, user: user, child: child}
+    end
+
+    test "24-hour by default", %{conn: conn, child: child} do
+      {:ok, _lv, html} = live_loaded(conn, ~p"/c/#{child}")
+
+      assert html =~ "13:07"
+      refute html =~ "1:07 PM"
+    end
+
+    test "12-hour when the user prefers it", %{conn: conn, user: user, child: child} do
+      {:ok, _} = Trygg.Accounts.update_user_settings(user, %{time_format: :h12})
+
+      {:ok, _lv, html} = live_loaded(conn, ~p"/c/#{child}")
+
+      assert html =~ "1:07 PM"
+      refute html =~ "13:07"
     end
   end
 
@@ -1657,6 +1733,91 @@ defmodule TryggWeb.DashboardLiveTest do
       assert has_element?(lv, "#today-device-#{device.id}-status", "Quite warm")
     end
 
+    test "the Air tile reads BSEC's index once it is learning, and says so before", %{
+      conn: conn,
+      scope: scope,
+      child: child,
+      device: device
+    } do
+      {:ok, lv, _html} = live_loaded(conn, ~p"/c/#{child}")
+      assert has_element?(lv, "#today-device-#{device.id}-gas", "—")
+
+      {:ok, _} =
+        Trygg.Devices.record_reading(scope, child.family_id, "AA:BB", %{
+          "temperature_c" => 18.5,
+          "iaq" => 25.0,
+          "iaq_accuracy" => 0
+        })
+
+      assert has_element?(lv, "#today-device-#{device.id}-gas", "Learning")
+      refute has_element?(lv, "#today-device-#{device.id}-gas[data-tone]")
+
+      {:ok, _} =
+        Trygg.Devices.record_reading(scope, child.family_id, "AA:BB", %{
+          "temperature_c" => 18.5,
+          "iaq" => 72.0,
+          "iaq_accuracy" => 3
+        })
+
+      assert has_element?(lv, "#today-device-#{device.id}-gas[data-tone=success]", "Good")
+
+      {:ok, _} =
+        Trygg.Devices.record_reading(scope, child.family_id, "AA:BB", %{
+          "temperature_c" => 18.5,
+          "iaq" => 130.0,
+          "iaq_accuracy" => 3
+        })
+
+      assert has_element?(lv, "#today-device-#{device.id}-gas[data-tone=warning]", "Fair")
+
+      {:ok, _} =
+        Trygg.Devices.record_reading(scope, child.family_id, "AA:BB", %{
+          "temperature_c" => 18.5,
+          "iaq" => 230.0,
+          "iaq_accuracy" => 3
+        })
+
+      assert has_element?(lv, "#today-device-#{device.id}-gas[data-tone=error]", "Bad")
+    end
+
+    test "the widget warns only when the air is clearly worse than the room's usual", %{
+      conn: conn,
+      scope: scope,
+      child: child,
+      device: device
+    } do
+      now = DateTime.utc_now()
+
+      rows =
+        for i <- 1..1_200 do
+          at = DateTime.add(now, -(20 + i * 4) * 60, :second)
+
+          %{
+            device_id: device.id,
+            measured_at: at,
+            gas_ohms: 100_000.0,
+            inserted_at: DateTime.truncate(at, :second)
+          }
+        end
+
+      rows
+      |> Enum.chunk_every(500)
+      |> Enum.each(&Trygg.Repo.insert_all(Trygg.Devices.Reading, &1))
+
+      {:ok, lv, _html} = live_loaded(conn, ~p"/c/#{child}")
+      refute has_element?(lv, "#today-device-#{device.id}-air-alert")
+
+      for _ <- 1..3 do
+        {:ok, _} =
+          Trygg.Devices.record_reading(scope, child.family_id, "AA:BB", %{
+            "temperature_c" => 18.5,
+            "gas_ohms" => 50_000.0
+          })
+      end
+
+      assert has_element?(lv, "#today-device-#{device.id}-air-alert", "50 % below")
+    end
+
     test "devices that aren't pinned stay off Today", %{
       conn: conn,
       scope: scope,
@@ -1668,24 +1829,50 @@ defmodule TryggWeb.DashboardLiveTest do
       refute has_element?(lv, "#today-devices")
     end
 
-    test "pinning and unpinning shows up live, and renaming too", %{
+    test "renaming a pinned device shows up live", %{
       conn: conn,
       scope: scope,
       child: child,
       device: device
     } do
-      {:ok, _} = Trygg.Devices.set_on_today(scope, device, false)
       {:ok, lv, _html} = live_loaded(conn, ~p"/c/#{child}")
-      refute has_element?(lv, "#today-device-#{device.id}")
-
-      {:ok, device} = Trygg.Devices.set_on_today(scope, device, true)
-      assert has_element?(lv, "#today-device-#{device.id}")
 
       {:ok, _} = Trygg.Devices.name_device(scope, device, %{"name" => "Nursery"})
       assert has_element?(lv, "#today-device-#{device.id}", "Nursery")
+    end
 
-      {:ok, _} = Trygg.Devices.set_on_today(scope, device, false)
-      refute has_element?(lv, "#today-device-#{device.id}")
+    test "a pin is personal: a partner caring for the same child doesn't see the widget", %{
+      conn: conn,
+      child: child,
+      device: device
+    } do
+      partner = user_fixture()
+      membership_fixture(child, partner, :caregiver)
+
+      {:ok, lv, _html} = live_loaded(conn, ~p"/c/#{child}")
+      assert has_element?(lv, "#today-device-#{device.id}")
+
+      {:ok, partner_lv, _html} =
+        live_loaded(log_in_user(build_conn(), partner), ~p"/c/#{child}")
+
+      refute has_element?(partner_lv, "#today-devices")
+    end
+
+    test "the partner pinning it doesn't change this Today, and unpinning only affects them", %{
+      conn: conn,
+      scope: scope,
+      child: child,
+      device: device
+    } do
+      partner = user_fixture()
+      membership_fixture(child, partner, :caregiver)
+      partner_scope = user_scope_fixture(partner)
+      {:ok, _} = Trygg.Devices.set_on_today(partner_scope, device, true)
+      {:ok, _} = Trygg.Devices.set_on_today(partner_scope, device, false)
+
+      {:ok, lv, _html} = live_loaded(conn, ~p"/c/#{child}")
+      assert has_element?(lv, "#today-device-#{device.id}")
+      assert MapSet.member?(Trygg.Devices.pinned_ids(scope, child.family_id), device.id)
     end
 
     test "a forgotten device leaves Today", %{
@@ -1718,7 +1905,7 @@ defmodule TryggWeb.DashboardLiveTest do
       |> form("#layout-form", layout: %{devices: ["", to_string(device.id)]})
       |> render_submit()
 
-      assert Trygg.Devices.get_device!(scope, child.family_id, device.id).on_today
+      assert MapSet.member?(Trygg.Devices.pinned_ids(scope, child.family_id), device.id)
       assert has_element?(lv, "#today-device-#{device.id}")
     end
   end

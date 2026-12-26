@@ -152,13 +152,17 @@ defmodule TryggWeb.Router do
       live "/c/:id/log", TimelineLive, :index
       live "/c/:id/sleep", SleepLive, :index
       live "/c/:id/sleep/toolkit", SleepToolkitLive, :index
+      live "/c/:id/sleep/schedule", SleepScheduleLive, :index
       live "/c/:id/sleep/plan", SleepPlanLive, :index
       live "/c/:id/sleep/playbooks", SleepPlaybooksLive, :index
       live "/c/:id/sleep/night", SleepNightLive, :index
       live "/c/:id/vitals", VitalsLive, :index
       live "/c/:id/reports", ReportsLive, :index
+      live "/c/:id/wrapped", WrappedLive, :index
+      live "/c/:id/wrapped/:report_id", WrappedLive, :show
       live "/c/:id/caregivers", CaregiverLive, :index
       live "/c/:id/devices", DevicesLive, :index
+      live "/c/:id/devices/:device_id", DeviceLive, :show
 
       live "/invites/:token", InviteLive, :show
       live "/preferences", PreferencesLive, :edit

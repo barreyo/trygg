@@ -179,4 +179,51 @@ defmodule Trygg.Mailer.EmailsTest do
       assert log =~ "MJML render failed"
     end
   end
+
+  describe "wrapped_ready/1" do
+    defp wrapped_assigns(data) do
+      %{child: %Child{name: "Alma"}, data: data, url: @url}
+    end
+
+    test "links to the video and names the child and month" do
+      content =
+        Emails.wrapped_ready(
+          wrapped_assigns(%{
+            "ageTitle" => "3 months",
+            "weight" => %{"now" => "5.92"},
+            "feeding" => %{"liters" => "77.0"},
+            "diapers" => %{"total" => 951}
+          })
+        )
+
+      assert content.subject =~ "Alma's 3 months wrapped is ready"
+      assert content.text =~ @url
+      assert Regex.scan(~r/#{Regex.escape(@url)}/, content.text) |> length() == 1
+
+      html = build(content).html_body
+      assert html =~ "Watch it"
+      assert html =~ "5.92 kg"
+      assert html =~ "951"
+    end
+
+    test "only shows the tiles the month has" do
+      content = Emails.wrapped_ready(wrapped_assigns(%{"ageTitle" => "1 month"}))
+      html = build(content).html_body
+
+      assert content.subject =~ "1 month wrapped"
+      refute html =~ " kg"
+      assert html =~ "Watch it"
+    end
+
+    test "wishes a happy holiday when the recap lands on one" do
+      holiday = %{"greeting" => "Merry Christmas", "emojis" => ["🎄", "🎅"]}
+
+      content =
+        Emails.wrapped_ready(wrapped_assigns(%{"ageTitle" => "3 months", "holiday" => holiday}))
+
+      html = build(content).html_body
+      assert html =~ "Merry Christmas!"
+      assert html =~ "🎄"
+    end
+  end
 end

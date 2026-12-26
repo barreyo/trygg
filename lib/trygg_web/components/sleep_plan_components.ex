@@ -14,7 +14,8 @@ defmodule TryggWeb.SleepPlanComponents do
   import TryggWeb.LogComponents, only: [format_duration: 1, clock: 2]
 
   alias Trygg.Log.Entry
-  alias Trygg.Sleep.{Assist, BedtimePlan, Cries, Cue, Guide}
+  alias Trygg.Sleep.{Assist, Cries, Cue, Guide}
+  alias Trygg.TimeFormat
 
   @doc "A banner on the Sleep tab while a night waking is being worked through."
   attr :wake, :map, required: true
@@ -210,15 +211,25 @@ defmodule TryggWeb.SleepPlanComponents do
 
   @doc """
   Today's whole sleep day as a timeline: what happened, what's running, what's
-  predicted. `plan` is a `Trygg.Reports.DayPlan.build/3` map.
+  predicted. `plan` is a `Trygg.Reports.DayPlan.build/5` map.
   """
   attr :plan, :map, required: true
   attr :tz, :string, required: true
+  attr :child_id, :integer, required: true
 
   def schedule_panel(assigns) do
     ~H"""
     <section id="sleep-schedule" class={panel_class()}>
-      <h2 class={heading_class()}>Today's schedule</h2>
+      <div class="flex items-baseline justify-between gap-3">
+        <h2 class={heading_class()}>Today's schedule</h2>
+        <.link
+          id="sleep-schedule-edit"
+          navigate={"/c/#{@child_id}/sleep/schedule"}
+          class="text-xs font-semibold text-primary"
+        >
+          Their day →
+        </.link>
+      </div>
 
       <%= if @plan.items == [] do %>
         <p id="sleep-schedule-empty" class="text-sm opacity-80">
@@ -668,7 +679,7 @@ defmodule TryggWeb.SleepPlanComponents do
   end
 
   defp compare_range(%{metric: :bedtime, range: {lo, hi}}),
-    do: "#{BedtimePlan.clock(lo)}–#{BedtimePlan.clock(hi)}"
+    do: "#{TimeFormat.clock(lo)}–#{TimeFormat.clock(hi)}"
 
   defp compare_range(%{metric: :nap_minutes, range: range}), do: mins(range)
 
@@ -690,9 +701,9 @@ defmodule TryggWeb.SleepPlanComponents do
 
   defp hours({lo, hi}), do: "#{lo}–#{hi} h"
 
-  defp clocks({lo, hi}), do: "#{BedtimePlan.clock(lo)}–#{BedtimePlan.clock(hi)}"
+  defp clocks({lo, hi}), do: "#{TimeFormat.clock(lo)}–#{TimeFormat.clock(hi)}"
 
-  defp compare_value(%{metric: :bedtime, value: value}), do: BedtimePlan.clock(round(value))
+  defp compare_value(%{metric: :bedtime, value: value}), do: TimeFormat.clock(round(value))
 
   defp compare_value(%{metric: :nap_minutes, value: value}),
     do: format_duration(round(value * 60))
@@ -852,6 +863,7 @@ defmodule TryggWeb.SleepPlanComponents do
   defp presence(""), do: nil
   defp presence(s), do: s
 
+  defp source_label(:schedule), do: "The bedtime in your schedule"
   defp source_label(:history), do: "Based on their last couple of weeks"
   defp source_label(:blended), do: "A blend of their pattern and what's typical for their age"
   defp source_label(:age_prior), do: "Typical for their age so far"

@@ -39,7 +39,8 @@ config :trygg, Oban,
        {"*/30 * * * *", Trygg.Reports.PredictionWorker},
        {"*/15 * * * *", Trygg.Log.VitaminDReminderWorker},
        {"*/5 * * * *", Trygg.Sleep.NudgeWorker},
-       {"17 3 * * *", Trygg.Devices.PruneWorker}
+       {"17 3 * * *", Trygg.Devices.PruneWorker},
+       {"7 * * * *", Trygg.Wrapped.Worker}
      ]}
   ]
 

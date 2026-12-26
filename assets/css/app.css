@@ -105,6 +105,41 @@
 @theme {
   --font-sans: ui-rounded, "SF Pro Rounded", system-ui, -apple-system, "Segoe UI", Roboto,
     "Helvetica Neue", Arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji";
+  --font-display: "Bricolage Grotesque", ui-rounded, "SF Pro Rounded", system-ui, sans-serif;
+}
+
+/*
+ * Bricolage Grotesque (SIL Open Font License, see priv/static/fonts), the
+ * headline face of the wrapped recap videos. Self-hosted: the CSP only
+ * allows fonts from this origin. Latin subset; the app font covers the rest.
+ */
+@font-face {
+  font-family: "Bricolage Grotesque";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/fonts/bricolage-grotesque-latin-400-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Bricolage Grotesque";
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url("/fonts/bricolage-grotesque-latin-600-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Bricolage Grotesque";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("/fonts/bricolage-grotesque-latin-700-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Bricolage Grotesque";
+  font-style: normal;
+  font-weight: 800;
+  font-display: swap;
+  src: url("/fonts/bricolage-grotesque-latin-800-normal.woff2") format("woff2");
 }
 
 /* Add variants based on LiveView classes */
@@ -192,6 +227,44 @@
  */
 html, body { overflow-x: clip; }
 html { overscroll-behavior-y: none; }
+
+/*
+ * Simple mode (`Layouts.app` marks its page with `data-simple-mode`) scales
+ * everything up: type, buttons and spacing are all rem-based, so a bigger root
+ * font size enlarges the whole screen in proportion. `:has` ties it to the page
+ * being shown, so it drops away on any navigation out of simple mode.
+ */
+html:has([data-simple-mode]) { font-size: 125%; }
+
+/*
+ * Faint text is hard to read with poor eyesight, so simple mode drops the
+ * dimming (`opacity-70` labels, `opacity-80` sub-lines) and lifts the smallest
+ * type. Unlayered, so it beats the utilities it overrides.
+ */
+[data-simple-mode] .opacity-70,
+[data-simple-mode] .opacity-80 { opacity: 1; }
+[data-simple-mode] .text-xs { font-size: 0.875rem; line-height: 1.25rem; }
+
+/*
+ * A disabled button (a sleep card's "Fell asleep" while they already are) fades
+ * to near-invisible by default, which reads as broken. Here it stays legible but
+ * is plainly off: no fill, a dashed outline, no raised edge.
+ */
+[data-simple-mode] .btn:is(:disabled, [disabled]),
+[data-simple-mode] .btn:is(:disabled, [disabled]):hover {
+  --btn-fg: color-mix(in oklab, var(--color-base-content) 75%, transparent);
+  --btn-border: color-mix(in oklab, var(--color-base-content) 40%, transparent);
+  background-color: transparent;
+  border-width: 2px;
+  border-style: dashed;
+}
+
+/* The glance cards' type, a step up again: what the card says is the whole screen */
+[data-simple-mode] .glance-label { font-size: 1rem; }
+[data-simple-mode] .glance-value { font-size: 2rem; }
+/* Long values ("2 hours and 5 minutes ago") step down so they wrap to two lines, not three */
+[data-simple-mode] .glance-value-long { font-size: 1.625rem; text-wrap: balance; }
+[data-simple-mode] .glance-sub { font-size: 1.125rem; }
 
 /*
  * A color-less daisyUI `.btn` (the `<.button>` default variant) is nearly
@@ -443,6 +516,26 @@ nav:has([data-nav-tab][data-pending]) [data-nav-tab][aria-current="page"] {
 }
 
 /*
+ * Simple mode's buttons: a step up on top of its larger root type, so they're
+ * easy to hit. Same hierarchy as above (xs < sm < normal), each about 20% taller
+ * with a slightly bigger label. Declared after the sizes above to win ties.
+ */
+@layer utilities {
+  html:has([data-simple-mode]) .btn {
+    --fontsize: 1rem;
+    --size: calc(var(--size-field, 0.25rem) * 12);
+  }
+  html:has([data-simple-mode]) .btn-xs {
+    --fontsize: 0.9375rem;
+    --size: 2.75rem;
+  }
+  html:has([data-simple-mode]) .btn-sm {
+    --fontsize: 1rem;
+    --size: 3rem;
+  }
+}
+
+/*
  * Playful controls — the whole app's buttons, inputs and labels.
  *
  * daisyUI emits `.btn`/`.input`/… in `@layer utilities`, so this block sits in
@@ -595,6 +688,7 @@ nav:has([data-nav-tab][data-pending]) [data-nav-tab][aria-current="page"] {
 /* The card keeps its own colour whatever the room feels like; only the call-out pill follows the mood */
 .glance-device[data-mood="warning"] .glance-pill { --tint: var(--color-warning); }
 .glance-device[data-mood="success"] .glance-pill { --tint: var(--color-success); }
+.glance-device .glance-pill-warning { --tint: var(--color-warning); }
 .glance-card[data-tone="warning"] { --tint: var(--color-warning); }
 .glance-card[data-tone="success"] { --tint: var(--color-success); }
 
@@ -649,6 +743,15 @@ nav:has([data-nav-tab][data-pending]) [data-nav-tab][aria-current="page"] {
   background: color-mix(in oklab, var(--tint) 14%, var(--color-base-100));
   border: 1.5px solid color-mix(in oklab, var(--tint) 28%, transparent);
 }
+/* A tile that passes judgement (the air) takes the colour of the verdict */
+.device-tile[data-tone="success"] { --tint: var(--color-success); }
+.device-tile[data-tone="warning"] { --tint: var(--color-warning); }
+.device-tile[data-tone="error"] { --tint: var(--color-error); }
+.device-tile[data-tone] {
+  background: color-mix(in oklab, var(--tint) 24%, var(--color-base-100));
+  border-color: color-mix(in oklab, var(--tint) 60%, transparent);
+}
+.device-tile[data-tone] dd { color: color-mix(in oklab, var(--tint) 65%, var(--color-base-content)); }
 .device-dot {
   position: relative;
   flex-shrink: 0;
@@ -818,6 +921,17 @@ body:has(#quick-sheet, #edit-entry-modal) .snooze i {
 [data-kind="measure_height"] .splash-caption,
 [data-kind="measure_both"] .splash-caption,
 [data-kind="diaper_pee"] .splash-caption { color: oklch(26% 0.05 60); background: rgb(255 255 255 / 0.5); text-shadow: none; }
+
+/* A plain confirmation (simple mode): big, solid and readable on any scene */
+.splash-caption.is-plain {
+  font-size: 1.6rem;
+  line-height: 1.15;
+  padding: 0.6rem 1.2rem;
+  border-radius: 1.25rem;
+  color: #fff;
+  background: rgb(0 0 0 / 0.82);
+  text-shadow: none;
+}
 
 .splash-bit {
   position: absolute;
@@ -1276,4 +1390,10 @@ body:has(#quick-sheet, #edit-entry-modal) .snooze i {
 }
 @media (prefers-reduced-motion: reduce) {
   .fold > summary::after { transition: none; }
+}
+
+/* Full screen wrapped player: the page behind it does not scroll */
+html.wrapped-fullscreen,
+html.wrapped-fullscreen body {
+  overflow: hidden;
 }

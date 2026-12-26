@@ -17,7 +17,8 @@ defmodule TryggWeb.EmailPreviewController do
     {"update-email", "Change email"},
     {"caregiver-invite", "Caregiver invite"},
     {"weight-reminder", "Weight check reminder"},
-    {"weight-reminder-first", "Weight check reminder (first weigh-in)"}
+    {"weight-reminder-first", "Weight check reminder (first weigh-in)"},
+    {"wrapped-ready", "Monthly wrapped video ready"}
   ]
 
   def index(conn, _params) do
@@ -107,6 +108,19 @@ defmodule TryggWeb.EmailPreviewController do
 
   defp sample("weight-reminder-first") do
     weight_reminder(%{last_measured_on: nil, days_since: 21, interval_days: 14})
+  end
+
+  defp sample("wrapped-ready") do
+    Emails.wrapped_ready(%{
+      child: %Trygg.Families.Child{name: "Alma"},
+      data: %{
+        "ageTitle" => "3 months",
+        "weight" => %{"now" => "5.92"},
+        "feeding" => %{"liters" => "77.0"},
+        "diapers" => %{"total" => 951}
+      },
+      url: sample_url("/c/1/wrapped/1")
+    })
   end
 
   defp sample(_), do: nil

@@ -13,6 +13,7 @@ defmodule TryggWeb.LogComponents do
   alias Trygg.Log
   alias Trygg.Log.Entry
   alias Trygg.Sleep.Cue
+  alias Trygg.TimeFormat
   alias Trygg.Units
 
   @doc """
@@ -108,8 +109,18 @@ defmodule TryggWeb.LogComponents do
   """
   attr :emoji, :string, required: true, doc: "emoji glyph shown in the bubble"
   attr :label, :string, required: true
+
+  attr :show_label, :boolean,
+    default: true,
+    doc: "false hides the title visually (simple mode); screen readers still get it"
+
   attr :value, :string, required: true
   attr :sub, :string, default: nil, doc: "neutral supporting line, e.g. \"Next ≈ 14:10\""
+
+  attr :next, :string,
+    default: nil,
+    doc: "what comes next, on a full-width line of its own (simple mode's next nap)"
+
   attr :status, :string, default: nil, doc: "call-out pill, e.g. \"40m later than usual\""
   attr :today, :string, default: nil, doc: "running total for the day"
   attr :tone, :string, default: "base", values: ~w(base warning success)
@@ -146,17 +157,33 @@ defmodule TryggWeb.LogComponents do
           <span :if={@snooze} class="snooze glance-snooze"><i>z</i><i>z</i><i>z</i></span>
         </span>
         <div class="min-w-0 flex-1">
-          <div class="text-sm font-bold uppercase tracking-wider opacity-70">{@label}</div>
+          <div class={[
+            "glance-label text-sm font-bold uppercase tracking-wider opacity-70",
+            !@show_label && "sr-only"
+          ]}>
+            {@label}
+          </div>
           <div
             id={@timer && "timer-#{@timer.id}"}
             phx-hook={@timer && "Timer"}
             data-since={@timer && DateTime.to_unix(@timer.started_at)}
-            class="text-3xl font-extrabold leading-[1.1] tracking-tight tabular-nums break-words"
+            class={[
+              "glance-value text-3xl font-extrabold leading-[1.1] tracking-tight tabular-nums break-words",
+              String.length(@value) > 9 && "glance-value-long"
+            ]}
           >
             {@value}
           </div>
-          <div :if={@sub} class="text-base leading-snug opacity-80 break-words">{@sub}</div>
+          <div :if={@sub} class="glance-sub text-base leading-snug opacity-80 break-words">
+            {@sub}
+          </div>
         </div>
+      </div>
+      <div
+        :if={@next}
+        class="glance-sub glance-next mt-1.5 text-base leading-snug opacity-80 text-balance"
+      >
+        {@next}
       </div>
       <div :if={@status || @today} class="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1.5">
         <span :if={@status} class="glance-pill">{@status}</span>
@@ -395,14 +422,14 @@ defmodule TryggWeb.LogComponents do
 
   def entry_detail(%Entry{note: note}, _units), do: presence(note)
 
-  @doc "A `HH:MM` clock for a UTC datetime, in the given IANA time zone."
+  @doc "A clock for a UTC datetime, in the given IANA time zone and the viewer's time format."
   def clock(%DateTime{} = dt, tz \\ "Etc/UTC") do
-    dt |> DateTime.shift_zone!(tz) |> Calendar.strftime("%H:%M")
+    dt |> DateTime.shift_zone!(tz) |> TimeFormat.clock()
   end
 
-  @doc "A `Mon 1 Sep · HH:MM` stamp for a UTC datetime, in the given IANA time zone."
+  @doc "A `Mon 1 Sep · 14:30` stamp for a UTC datetime, in the given IANA time zone."
   def stamp(%DateTime{} = dt, tz \\ "Etc/UTC") do
-    dt |> DateTime.shift_zone!(tz) |> Calendar.strftime("%a %-d %b · %H:%M")
+    dt |> DateTime.shift_zone!(tz) |> Calendar.strftime("%a %-d %b · " <> TimeFormat.pattern())
   end
 
   @doc "Relative distance from now, e.g. \"just now\", \"3h 12m ago\", \"2d ago\"."

@@ -66,6 +66,8 @@ defmodule TryggWeb.Layouts do
   slot :actions, doc: "optional controls rendered at the right of the top bar"
 
   def app(assigns) do
+    # A `:simple` member only has Today, so there are no tabs to switch between.
+    assigns = assign(assigns, :simple?, match?(%{role: :simple}, assigns.current_child))
     assigns = assign(assigns, :child_switcher, child_switcher_kind(assigns))
 
     assigns =
@@ -86,12 +88,15 @@ defmodule TryggWeb.Layouts do
       ])
 
     ~H"""
-    <div class={[
-      "min-h-dvh flex flex-col bg-base-100 text-base-content",
-      @current_child && "lg:pl-60"
-    ]}>
+    <div
+      data-simple-mode={@simple? || nil}
+      class={[
+        "min-h-dvh flex flex-col bg-base-100 text-base-content",
+        @current_child && not @simple? && "lg:pl-60"
+      ]}
+    >
       <.side_nav
-        :if={@current_child}
+        :if={@current_child && not @simple?}
         current_child={@current_child}
         current_tab={@current_tab}
       />
@@ -135,7 +140,11 @@ defmodule TryggWeb.Layouts do
             children={@children}
             child_switch_to={@child_switch_to}
           />
-          <.app_menu :if={@current_scope && @current_scope.user} current_child={@current_child} />
+          <.app_menu
+            :if={@current_scope && @current_scope.user}
+            current_child={@current_child}
+            simple?={@simple?}
+          />
         </div>
       </header>
 
@@ -161,28 +170,37 @@ defmodule TryggWeb.Layouts do
         class={[
           @column_class,
           "flex-1 px-4 py-4",
-          if(@current_child, do: "pb-28 lg:pb-8", else: "pb-8"),
+          if(@current_child && not @simple?, do: "pb-28 lg:pb-8", else: "pb-8"),
           @immersive && "pt-[max(1rem,env(safe-area-inset-top))]"
         ]}
       >
-        <.demo_banner :if={@current_child && Child.expecting?(@current_child)} child={@current_child} />
+        <.demo_banner
+          :if={@current_child && not @simple? && Child.expecting?(@current_child)}
+          child={@current_child}
+        />
         {render_slot(@inner_block)}
         <%!-- Kept last so it never pushes a page's own content (vital stats,
              alerts, …) down the screen — it reads as a footer-level nudge,
              not something competing for the top of the page. --%>
-        <.install_prompt :if={@current_scope && @current_scope.user} />
+        <.install_prompt :if={@current_scope && @current_scope.user && not @simple?} />
       </main>
 
       <%!-- The tab bar (sidebar on desktop) is child-scoped. Account-level pages
            (children, preferences, account) are secondary screens reached from
            the ⋮ menu and exited via the back arrow, so they don't show a tab bar. --%>
       <.bottom_nav
-        :if={@current_child}
+        :if={@current_child && not @simple?}
         current_child={@current_child}
         current_tab={@current_tab}
       />
 
-      <.flash_group flash={@flash} />
+      <%!-- Simple mode stays quiet: no "Welcome back" or "Saved" toasts (logging
+           already plays its own celebration), only what went wrong, which it
+           can't miss: see `flash_group/1`. --%>
+      <.flash_group
+        flash={if @simple?, do: Map.delete(@flash, "info"), else: @flash}
+        simple?={@simple?}
+      />
     </div>
     """
   end
@@ -462,11 +480,18 @@ defmodule TryggWeb.Layouts do
   attr :flash, :map, required: true, doc: "the map of flash messages"
   attr :id, :string, default: "flash-group", doc: "the optional id of flash container"
 
+  attr :simple?, :boolean,
+    default: false,
+    doc:
+      "an error takes over the screen until it is acknowledged, instead of a toast that fades " <>
+        "after a few seconds (someone who missed it would assume the log was saved)"
+
   def flash_group(assigns) do
     ~H"""
     <div id={@id} aria-live="polite">
       <.flash kind={:info} flash={@flash} dismiss_after={4000} />
-      <.flash kind={:error} flash={@flash} dismiss_after={8000} />
+      <.flash :if={not @simple?} kind={:error} flash={@flash} dismiss_after={8000} />
+      <.simple_error :if={@simple?} flash={@flash} />
 
       <.flash
         id="client-error"
@@ -491,6 +516,35 @@ defmodule TryggWeb.Layouts do
         {gettext("Attempting to reconnect")}
         <.icon name="hero-arrow-path" class="ml-1 size-3 motion-safe:animate-spin" />
       </.flash>
+    </div>
+    """
+  end
+
+  attr :flash, :map, required: true
+
+  defp simple_error(assigns) do
+    ~H"""
+    <div
+      :if={msg = Phoenix.Flash.get(@flash, :error)}
+      id="simple-error"
+      role="alertdialog"
+      aria-modal="true"
+      aria-labelledby="simple-error-message"
+      class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+    >
+      <div class="w-full max-w-sm space-y-5 rounded-3xl border-4 border-error bg-base-100 p-6 text-center shadow-xl">
+        <.icon name="hero-exclamation-triangle" class="mx-auto size-16 text-error" />
+        <p id="simple-error-message" class="text-2xl font-bold leading-snug">{msg}</p>
+        <.button
+          id="simple-error-ok"
+          type="button"
+          variant="primary"
+          class="w-full"
+          phx-click={JS.push("lv:clear-flash", value: %{key: :error})}
+        >
+          OK
+        </.button>
+      </div>
     </div>
     """
   end
@@ -672,10 +726,12 @@ defmodule TryggWeb.Layouts do
   end
 
   attr :current_child, :map, default: nil
+  attr :simple?, :boolean, default: false
 
   # On child pages the menu opens with that child's own actions (edit / sharing),
   # followed by the account-level ones. Editing is owner-only, matching
-  # `Families.update_child/3`.
+  # `Families.update_child/3`. In simple mode it is only the account-level ones
+  # that are the person's own: preferences, account and log out.
   defp app_menu(assigns) do
     ~H"""
     <div id="app-menu" class="dropdown dropdown-end">
@@ -689,11 +745,16 @@ defmodule TryggWeb.Layouts do
         <.icon name="hero-ellipsis-vertical" class="size-5" />
       </.button>
       <ul tabindex="0" class="dropdown-content menu bg-base-200 rounded-box z-40 w-56 p-2 shadow">
-        <%= if @current_child do %>
+        <%= if @current_child && not @simple? do %>
           <li class="menu-title truncate">{@current_child.name}</li>
           <li :if={@current_child.role == :owner}>
             <.link id="app-menu-edit-child" navigate={~p"/children/#{@current_child}/edit"}>
               <.icon name="hero-pencil-square" class="size-4" /> Edit details
+            </.link>
+          </li>
+          <li>
+            <.link id="app-menu-wrapped" navigate={~p"/c/#{@current_child}/wrapped"}>
+              <.icon name="hero-film" class="size-4" /> Wrapped
             </.link>
           </li>
           <li>
@@ -707,7 +768,7 @@ defmodule TryggWeb.Layouts do
             </.link>
           </li>
         <% end %>
-        <li class={@current_child && "border-t border-base-300 mt-1 pt-1"}>
+        <li :if={not @simple?} class={@current_child && "border-t border-base-300 mt-1 pt-1"}>
           <.link id="app-menu-children" navigate={~p"/children"}>
             <.icon name="hero-users" class="size-4" /> Children
           </.link>

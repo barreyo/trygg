@@ -2,11 +2,13 @@ defmodule TryggWeb.DevicesLive do
   @moduledoc """
   The family's sensor devices (ENV Pro units on M5Stack buttons): their latest
   temperature, humidity, pressure and air reading, live as samples arrive, and
-  the place to name a freshly connected device ("Nursery"), pin it to the Today
-  screen or forget it. Each device shows its five-digit id, the same one it
+  the place to name a freshly connected device ("Nursery"), pin it to your own
+  Today screen (each member chooses for themselves) or forget it. Each device shows its five-digit id, the same one it
   prints in the corner of its own screen.
   """
   use TryggWeb, :live_view
+
+  import TryggWeb.DeviceComponents, only: [format_air: 1, format_air_detail: 1]
 
   alias Phoenix.LiveView.JS
   alias Trygg.Devices
@@ -54,7 +56,15 @@ defmodule TryggWeb.DevicesLive do
         >
           <div class="flex items-start gap-2">
             <div class="min-w-0 flex-1">
-              <h3 class="truncate font-semibold">{Device.label(device)}</h3>
+              <h3 class="truncate font-semibold">
+                <.link
+                  id={"#{dom_id}-open"}
+                  navigate={~p"/c/#{@current_child}/devices/#{device.id}"}
+                  class="hover:underline"
+                >
+                  {Device.label(device)}
+                </.link>
+              </h3>
               <p class="text-xs opacity-70">
                 <span
                   id={"#{dom_id}-short-id"}
@@ -97,12 +107,23 @@ defmodule TryggWeb.DevicesLive do
             />
             <.metric id={"#{dom_id}-humidity"} label="Humidity" value={humidity(device.latest)} />
             <.metric id={"#{dom_id}-pressure"} label="Pressure" value={pressure(device.latest)} />
-            <.metric id={"#{dom_id}-gas"} label="Air (VOC resistance)" value={gas(device.latest)} />
+            <.metric
+              id={"#{dom_id}-air"}
+              label="Air quality"
+              value={format_air(device.latest)}
+              title={format_air_detail(device.latest)}
+            />
+            <.metric id={"#{dom_id}-gas"} label="Gas resistance" value={gas(device.latest)} />
           </dl>
           <p :if={!device.latest} class="mt-3 text-sm opacity-70">No readings yet.</p>
+          <.link
+            navigate={~p"/c/#{@current_child}/devices/#{device.id}"}
+            class="mt-2 inline-flex items-center gap-0.5 text-sm text-primary underline underline-offset-2"
+          >
+            Graphs and history <.icon name="hero-arrow-right" class="size-3" />
+          </.link>
 
           <label
-            :if={@can_edit?}
             id={"#{dom_id}-today"}
             class="mt-3 flex cursor-pointer items-center gap-3 text-sm"
           >
@@ -110,10 +131,10 @@ defmodule TryggWeb.DevicesLive do
               type="checkbox"
               id={"#{dom_id}-today-toggle"}
               class="checkbox checkbox-sm"
-              checked={device.on_today}
+              checked={device.id in @pinned}
               phx-click="toggle_today"
               phx-value-id={device.id}
-            /> Show on Today
+            /> Show on my Today
           </label>
 
           <.form
@@ -158,10 +179,11 @@ defmodule TryggWeb.DevicesLive do
   attr :id, :string, required: true
   attr :label, :string, required: true
   attr :value, :string, required: true
+  attr :title, :string, default: nil
 
   defp metric(assigns) do
     ~H"""
-    <div id={@id}>
+    <div id={@id} title={@title}>
       <dt class="text-xs opacity-70">{@label}</dt>
       <dd class="text-xl font-semibold tabular-nums">{@value}</dd>
     </div>
@@ -180,6 +202,7 @@ defmodule TryggWeb.DevicesLive do
     {:ok,
      socket
      |> assign(:unit_system, socket.assigns.current_scope.user.unit_system)
+     |> assign(:pinned, pinned_ids(socket))
      |> assign_role(socket.assigns.current_child.role)
      |> stream(:devices, list_devices(socket), reset: true)}
   end
@@ -227,9 +250,15 @@ defmodule TryggWeb.DevicesLive do
 
   def handle_event("toggle_today", %{"id" => id}, socket) do
     with {:ok, device} <- fetch_device(socket, id),
-         {:ok, _device} <-
-           Devices.set_on_today(socket.assigns.current_scope, device, !device.on_today) do
-      {:noreply, socket}
+         pinned = device.id in socket.assigns.pinned,
+         {:ok, device} <- Devices.set_on_today(socket.assigns.current_scope, device, !pinned) do
+      # Pinning is this user's own and not broadcast, so redraw the row with the new tick.
+      pinned_ids =
+        if pinned,
+          do: MapSet.delete(socket.assigns.pinned, device.id),
+          else: MapSet.put(socket.assigns.pinned, device.id)
+
+      {:noreply, socket |> assign(:pinned, pinned_ids) |> stream_insert(:devices, device)}
     else
       _ -> {:noreply, socket}
     end
@@ -254,6 +283,9 @@ defmodule TryggWeb.DevicesLive do
   rescue
     Ecto.NoResultsError -> {:error, :not_found}
   end
+
+  defp pinned_ids(socket),
+    do: Devices.pinned_ids(socket.assigns.current_scope, socket.assigns.current_child.family_id)
 
   defp list_devices(socket),
     do: Devices.list_devices(socket.assigns.current_scope, socket.assigns.current_child.family_id)
