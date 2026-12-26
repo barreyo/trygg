@@ -21,6 +21,7 @@ defmodule Trygg.Reports.Insights do
   alias Trygg.Reports.Norms
   alias Trygg.Reports.Shifts
   alias Trygg.Reports.Stats
+  alias Trygg.Sleep.AgeGuide
   alias Trygg.TimeFormat
 
   @min_sample 3
@@ -62,6 +63,11 @@ defmodule Trygg.Reports.Insights do
   # for it to still count toward the next-feed estimate, tapering linearly:
   # an 02:00 feed is followed by a 3h gap, a 19:30 one by the long first sleep.
   @stretch_kernel_minutes 90
+  # How far (minutes) the time of day a past sleep began at can differ from the
+  # current one's for it to say how long this one will last, tapering linearly.
+  # The hour tells a morning nap from a catnap from the long first sleep better
+  # than the nap's number does.
+  @sleep_kernel_minutes 120
   # The morning wake's share taken from bedtime + night length is measured over
   # this many recent nights (at least this many), else this default, never above
   # the maximum.
@@ -113,6 +119,11 @@ defmodule Trygg.Reports.Insights do
   expected first feed (from how long recent nights' first stretch lasted, and
   the stretches after a feed) and the morning wake from bedtime plus the usual
   night length.
+
+  While they are asleep at all, `wake_up` is when this sleep is likely to end: at
+  night that is the next waking, not the morning. It is `nil` while they're awake
+  or when there is nothing to go on; its `at` is `nil` once they have slept longer
+  than their history (or age) has an answer for.
   """
   def summarize(%Child{} = child, days, %Day{} = today, %DateTime{} = now, opts \\ [])
       when is_list(days) do
@@ -152,6 +163,7 @@ defmodule Trygg.Reports.Insights do
       |> Map.put(:cue_factor, opts[:cue_factor] || 1.0)
       |> Map.put(:features, features)
       |> Map.put(:night, night_stats(child, nights, weighted))
+      |> Map.put(:sleeps, past_sleeps(child, nights, weighted))
       |> Map.put(:prev_day, Enum.find(days, &(&1.date == Date.add(today.date, -1))))
       |> Map.put(:bedtime_accuracy, opts[:accuracy] && opts[:accuracy][:bedtime])
 
@@ -486,7 +498,8 @@ defmodule Trygg.Reports.Insights do
   # began). `stretches` are the sleeps between feeds, `{start, seconds}`: from
   # bedtime, or from the end of a waking, to the next waking (feed) — the stretch
   # that runs into the morning wake isn't one, it ended for another reason.
-  # `longest` is the longest of those stretches. A night is
+  # `final` is that last stretch and
+  # `longest` the longest of the others. A night is
   # complete when the next day has its morning wake; the night in progress is
   # never counted.
   defp complete_nights(recent, today) do
@@ -520,6 +533,7 @@ defmodule Trygg.Reports.Insights do
           date: d.date,
           bed: bed,
           stretches: stretches,
+          final: {List.last(anchors), final},
           longest: longest_stretch(stretches, final),
           length: DateTime.diff(wake, bed, :second)
         }
@@ -552,6 +566,23 @@ defmodule Trygg.Reports.Insights do
       length: weighted_summary(for n <- nights, do: {n.length, weight.(n)}),
       length_share: length_share(child, nights)
     }
+  end
+
+  # Every finished sleep as `{clock minutes it began at, seconds, weight}`: naps,
+  # and each stretch of a night, the one that ran into the morning included.
+  defp past_sleeps(child, nights, weighted) do
+    weights = Map.new(weighted, fn {day, w} -> {day.date, w} end)
+
+    naps =
+      for {day, w} <- weighted, nap <- day.naps, not nap.running?, do: {nap.start, nap.seconds, w}
+
+    stretches =
+      for n <- nights, {from, seconds} <- [n.final | n.stretches], seconds > 0 do
+        {from, seconds, Map.get(weights, n.date, 1.0)}
+      end
+
+    for {from, seconds, w} <- naps ++ stretches,
+        do: {minutes_from_midnight(child, from, false), seconds, w}
   end
 
   # How much of the morning-wake estimate should come from the night's length
@@ -818,11 +849,13 @@ defmodule Trygg.Reports.Insights do
           state: :asleep,
           next_nap: nil,
           wake_pressure: nil,
+          wake_up: wake_up_prediction(child, today, night, morning, stats, now),
           schedule: asleep_schedule(child, today, n_done, typical, stats, bedtime, now)
         }
       else
         %{
           state: :awake,
+          wake_up: nil,
           next_nap:
             next_nap_prediction(
               child,
@@ -1013,6 +1046,126 @@ defmodule Trygg.Reports.Insights do
         }
 
       _ ->
+        nil
+    end
+  end
+
+  # When the sleep in progress is likely to end. Past sleeps that began at about
+  # this time of day say how long, leaving out those shorter than this one already
+  # is, so the estimate moves on as they sleep. A nap is blended with the usual
+  # length for their age while there is little history; a night with too little falls
+  # back to the morning wake.
+  defp wake_up_prediction(child, today, night, morning, stats, now) do
+    nap = Enum.find(today.naps, & &1.running?)
+
+    case nap || Enum.find(today.sleep_segments, & &1.running?) do
+      nil ->
+        nil
+
+      current ->
+        kind = if nap, do: :nap, else: :night
+        start = sleep_anchor(current, night)
+        elapsed = max(DateTime.diff(now, start, :second), 0)
+        similar = similar_sleeps(child, start, stats.sleeps)
+        history = weighted_summary(for {s, w} <- similar, s > elapsed, do: {s, w})
+        usual = nap && AgeGuide.wake_time(stats[:corrected_age_days])
+
+        case blend_sleep(history, nap_prior(usual, elapsed)) do
+          %{typical: typical, range: range, source: source} ->
+            at = add_seconds(start, typical)
+
+            %{
+              kind: kind,
+              at: at,
+              label: Child.local_clock(child, at),
+              in_seconds: DateTime.diff(at, now, :second),
+              range: range && range_labels(child, start, range, 0),
+              source: source
+            }
+
+          nil ->
+            known? = usual != nil or length(similar) >= @min_sample
+            wake_up_fallback(kind, morning, known?, now)
+        end
+    end
+  end
+
+  # A night is counted from the last waking, which can be a feed logged while the
+  # timer kept running.
+  defp sleep_anchor(%{entry: entry}, night) do
+    case night && List.last(night.wakings) do
+      %{end: resumed} -> resumed
+      # Segments are cut at midnight; the entry knows when they fell asleep.
+      _ -> entry.started_at
+    end
+  end
+
+  # `{seconds, weight}` of the past sleeps that began at about this time of day.
+  defp similar_sleeps(child, start, sleeps) do
+    clock = minutes_from_midnight(child, start, false)
+
+    for {from, seconds, w} <- sleeps,
+        k = 1 - clock_distance(from, clock) / @sleep_kernel_minutes,
+        k > 0,
+        do: {seconds, w * k}
+  end
+
+  # Minutes between two clock times, the short way round midnight.
+  defp clock_distance(a, b) do
+    d = abs(a - b)
+    min(d, 24 * 60 - d)
+  end
+
+  # The usual nap for the age, from what's already slept. The middle is the
+  # geometric one: nap lengths bunch up at the short end.
+  defp nap_prior(%{nap: {lo, hi}}, elapsed) when hi * 60 > elapsed,
+    do: {max(lo * 60, elapsed), hi * 60}
+
+  defp nap_prior(_usual, _elapsed), do: nil
+
+  defp blend_sleep(%{n: n, median: med} = hist, nil) when n >= @min_sample do
+    %{typical: med, range: hist.quartiles, source: wake_source(max(hist.eff_n, 1.0))}
+  end
+
+  defp blend_sleep(_hist, nil), do: nil
+
+  defp blend_sleep(%{median: med, eff_n: eff} = hist, {lo, hi} = prior) when is_number(med) do
+    w = eff / (eff + @blend_k)
+
+    %{
+      typical: w * med + (1 - w) * :math.sqrt(lo * hi),
+      range: blend_wake_range(hist.quartiles, prior, w),
+      source: wake_source(eff)
+    }
+  end
+
+  defp blend_sleep(_hist, {lo, hi} = prior),
+    do: %{typical: :math.sqrt(lo * hi), range: prior, source: :age_prior}
+
+  # A night with too few stretches to compare with still has a usual morning.
+  # Past that, they have slept longer than there is an answer for: `at` is `nil`,
+  # as long as there was something to compare with in the first place.
+  defp wake_up_fallback(kind, morning, known?, now) do
+    seconds =
+      if kind == :night and match?(%{actual?: false}, morning),
+        do: DateTime.diff(morning.at, now, :second),
+        else: 0
+
+    cond do
+      seconds > 0 ->
+        %{
+          kind: kind,
+          at: morning.at,
+          label: morning.label,
+          in_seconds: seconds,
+          range: nil,
+          source: :clock
+        }
+
+      known? ->
+        %{kind: kind, at: nil, label: nil, in_seconds: nil, range: nil, source: :history}
+
+      true ->
         nil
     end
   end

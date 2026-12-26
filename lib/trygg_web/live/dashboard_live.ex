@@ -1707,8 +1707,9 @@ defmodule TryggWeb.DashboardLive do
 
   # Simple mode's sleep card: whether they're asleep or awake, said as loudly as
   # it can be (asleep is green with a drifting Zzz), for how long, when the next
-  # nap is likely while they're awake, and a pair of buttons: Fell asleep and Woke
-  # up, with the one that doesn't apply disabled. No timer, total or clock time.
+  # nap is likely while they're awake or when they'll likely wake while they're
+  # asleep, and a pair of buttons: Fell asleep and Woke up, with the one that
+  # doesn't apply disabled. No timer, total or clock time.
   defp glance(%{type: :sleep, simple?: true} = assigns) do
     ~H"""
     <div id="glance-sleep">
@@ -1722,7 +1723,7 @@ defmodule TryggWeb.DashboardLive do
         tone={if sleeping?(@summary), do: "success", else: "base"}
         value={if sleeping?(@summary), do: "Asleep", else: "Awake"}
         sub={simple_sleep_sub(@summary)}
-        next={simple_next_nap(@summary, @outlook)}
+        next={simple_next_nap(@summary, @outlook) || simple_wake_up(@summary, @outlook)}
       >
         <:actions>
           <div id="log-sleep-buttons" class="grid grid-cols-2 gap-2">
@@ -1768,6 +1769,7 @@ defmodule TryggWeb.DashboardLive do
         tone={sleep_tone(@summary, @outlook)}
         value={sleep_value(@summary, @outlook)}
         sub={sleep_sub(@summary, @outlook, @current_child)}
+        next={sleep_length(@summary, @outlook)}
         status={sleep_status(@summary, @outlook)}
         today={"#{format_duration(@summary.today.sleep_seconds)} slept today"}
       >
@@ -2632,7 +2634,7 @@ defmodule TryggWeb.DashboardLive do
   defp sleep_sub(summary, outlook, child) do
     cond do
       e = Log.running(summary, :sleep) ->
-        "since #{Child.local_clock(child, e.started_at)}" <> night_feed_note(outlook)
+        "since #{Child.local_clock(child, e.started_at)}" <> wake_note(outlook)
 
       nap = awake_next_nap(outlook) ->
         case woke_at(summary) do
@@ -2680,6 +2682,98 @@ defmodule TryggWeb.DashboardLive do
       nil -> nil
       seconds when seconds < 60 -> "just now"
       seconds -> "for #{plain_duration(seconds)}"
+    end
+  end
+
+  # When this sleep will likely end. Overnight that is the next waking, so a feed
+  # that comes with it isn't also listed.
+  defp wake_note(%{prediction: %{wake_up: %{at: %DateTime{}, label: label}}}),
+    do: " · wakes ~#{label}"
+
+  defp wake_note(_outlook), do: ""
+
+  # How long this sleep will likely be in all, and how much that varies:
+  # "Likely sleeps ~55m (45m–1h 20m)".
+  defp sleep_length(summary, outlook) do
+    case {Log.running(summary, :sleep), outlook.prediction} do
+      {%Entry{} = e, %{wake_up: %{at: %DateTime{} = at} = wake}} ->
+        "Likely sleeps ~#{rough_length(e, at)}#{length_range(e, wake.range)}"
+
+      {%Entry{}, %{wake_up: %{at: nil}}} ->
+        "Sleeping longer than usual"
+
+      _ ->
+        nil
+    end
+  end
+
+  defp length_range(e, %{from: from, to: to}) do
+    case {rough_length(e, from), rough_length(e, to)} do
+      {same, same} -> ""
+      {lo, hi} -> " (#{lo}–#{hi})"
+    end
+  end
+
+  defp length_range(_e, nil), do: ""
+
+  defp rough_length(e, %DateTime{} = until) do
+    minutes = until |> DateTime.diff(e.started_at, :second) |> rough_minutes()
+
+    case {div(minutes, 60), rem(minutes, 60)} do
+      {0, m} -> "#{m}m"
+      {h, 0} -> "#{h}h"
+      {h, m} -> "#{h}h #{m}m"
+    end
+  end
+
+  # Only as exact as a guess can be: to 5 minutes, or 15 from three hours on.
+  # Rounded up, so it is never less than they have already slept.
+  defp rough_minutes(seconds) do
+    step = if seconds < 3 * 3600, do: 5 * 60, else: 15 * 60
+    max(ceil(seconds / step), 1) * div(step, 60)
+  end
+
+  # The same for simple mode, as time from now in words: "Likely to wake up in 10
+  # to 45 minutes". Never that they've slept too long.
+  defp simple_wake_up(summary, outlook) do
+    case sleeping?(summary) && outlook.prediction do
+      %{wake_up: %{at: %DateTime{}, range: %{from: from, to: to}}} ->
+        "Likely to wake up " <> simple_span(seconds_until(from), seconds_until(to))
+
+      %{wake_up: %{at: %DateTime{} = at}} ->
+        "Likely to wake up " <> simple_span(seconds_until(at), seconds_until(at))
+
+      %{wake_up: %{at: nil}} ->
+        "Likely to wake up any time now"
+
+      _ ->
+        nil
+    end
+  end
+
+  defp seconds_until(at), do: DateTime.diff(at, now(), :second)
+
+  defp simple_span(_from, to) when to <= 5 * 60, do: "any time now"
+
+  # Up to an hour and a half in minutes, then the far end in whole hours. The near
+  # end stays in minutes while it is under an hour, so an early wake-up isn't
+  # rounded away.
+  defp simple_span(from, to) when to <= 90 * 60 do
+    case {round(from / 300) * 5, ceil(to / 300) * 5} do
+      {lo, hi} when lo <= 5 -> "within #{counted(hi, "minute")}"
+      {lo, hi} when lo >= hi -> "in about #{counted(hi, "minute")}"
+      {lo, hi} -> "in #{lo} to #{counted(hi, "minute")}"
+    end
+  end
+
+  defp simple_span(from, to) do
+    hours = counted(round(to / 3600), "hour")
+
+    case round(from / 300) * 5 do
+      lo when lo <= 5 -> "within #{hours}"
+      lo when lo < 60 -> "in #{lo} minutes to #{hours}"
+      _ when round(from / 3600) >= round(to / 3600) -> "in about #{hours}"
+      _ -> "in #{round(from / 3600)} to #{hours}"
     end
   end
 

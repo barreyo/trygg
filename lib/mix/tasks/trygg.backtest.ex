@@ -20,7 +20,7 @@ defmodule Mix.Tasks.Trygg.Backtest do
   A release has no Mix, so export the last 60 days of entries and run the
   backtest locally. The export is read-only and the file stays on your machine:
 
-      fly ssh console -a trygg -C "/app/bin/trygg rpc 'import Ecto.Query; cs = Trygg.Repo.all(Trygg.Families.Child); es = Trygg.Repo.all(from e in Trygg.Log.Entry, where: e.started_at > ago(60, :day)); IO.puts(Jason.encode!(%{children: Enum.map(cs, &Map.take(&1, [:id, :name, :birth_date, :timezone, :day_start, :night_start, :gestational_age_days])), entries: Enum.map(es, &Map.take(&1, [:id, :child_id, :type, :started_at, :ended_at, :data]))}))'" > export.json
+      fly ssh console -a trygg -C "/app/bin/trygg rpc 'import Ecto.Query; cs = Trygg.Repo.all(Trygg.Families.Child); es = Trygg.Repo.all(from e in Trygg.Log.Entry, where: e.started_at > ago(60, \\"day\\")); IO.puts(Jason.encode!(%{children: Enum.map(cs, &Map.take(&1, [:id, :name, :birth_date, :timezone, :day_start, :night_start, :gestational_age_days])), entries: Enum.map(es, &Map.take(&1, [:id, :child_id, :type, :started_at, :ended_at, :data]))}))'" > export.json
 
   (The file also contains the `rpc` call's return value after the JSON; the
   importer ignores it.) It holds your children's log, so don't commit it.

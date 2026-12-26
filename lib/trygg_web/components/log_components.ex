@@ -119,7 +119,7 @@ defmodule TryggWeb.LogComponents do
 
   attr :next, :string,
     default: nil,
-    doc: "what comes next, on a full-width line of its own (simple mode's next nap)"
+    doc: "what comes next, on a full-width line of its own (when they'll likely wake)"
 
   attr :status, :string, default: nil, doc: "call-out pill, e.g. \"40m later than usual\""
   attr :today, :string, default: nil, doc: "running total for the day"

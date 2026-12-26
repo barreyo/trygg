@@ -213,10 +213,37 @@ defmodule TryggWeb.SimpleModeLiveTest do
 
       refute has_element?(lv, "#glance-sleep .glance-pill")
 
-      # Nothing to wait for once they're asleep.
+      # Once they're asleep it is about waking up instead.
       {:ok, _} = Log.start_timer(owner, child, :sleep)
       assert has_element?(lv, "#glance-sleep #stop-sleep:not([disabled])")
-      refute has_element?(lv, "#glance-sleep .glance-next")
+      refute has_element?(lv, "#glance-sleep .glance-next", "Next nap")
+      assert has_element?(lv, "#glance-sleep .glance-next", "Likely to wake up")
+    end
+
+    test "while asleep the card says roughly when they'll wake, in words", %{
+      conn: conn,
+      owner: owner,
+      child: child
+    } do
+      child = woke_minutes_ago(owner, child, 3 * 60)
+      ago = fn minutes -> DateTime.add(DateTime.utc_now(:second), -minutes * 60, :second) end
+
+      {:ok, nap} = Log.start_timer(owner, child, :sleep, %{"started_at" => ago.(20)})
+      {:ok, lv, _html} = live_loaded(conn, ~p"/c/#{child}")
+
+      assert has_element?(
+               lv,
+               "#glance-sleep .glance-next",
+               ~r/Likely to wake up in 10 minutes to 2 hours\s*$/
+             )
+
+      refute has_element?(lv, "#glance-sleep .glance-pill")
+
+      # Longer than usual is never said: it could wake up any time.
+      {:ok, _} = Log.stop_timer(owner, nap)
+      {:ok, _} = Log.start_timer(owner, child, :sleep, %{"started_at" => ago.(130)})
+      {:ok, lv, _html} = live_loaded(conn, ~p"/c/#{child}")
+      assert has_element?(lv, "#glance-sleep .glance-next", "Likely to wake up any time now")
     end
 
     test "a nap that is due is any time now, never late", %{
