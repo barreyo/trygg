@@ -18,6 +18,8 @@ defmodule Trygg.Reports.Backtest do
     * `:next_feed` — the next feed (waking) of the night, from bedtime or the
       last feed
     * `:morning_wake` — the wake that ends the night
+    * `:wake_up` — the end of a nap, or of a stretch of the night, from just
+      after they fell asleep
 
   Each kind reports `%{n, mae_seconds, bias_seconds, median_abs_seconds,
   within_15_min, in_range}`; `in_range` is the share of misses that landed in
@@ -44,7 +46,7 @@ defmodule Trygg.Reports.Backtest do
   @default_days 14
   @good_seconds 15 * 60
 
-  @kinds [:next_nap, :bedtime, :next_feed, :morning_wake]
+  @kinds [:next_nap, :bedtime, :next_feed, :morning_wake, :wake_up]
 
   @doc "The kinds that are scored."
   def kinds, do: @kinds
@@ -95,7 +97,9 @@ defmodule Trygg.Reports.Backtest do
 
     points =
       for date <- Date.range(from, to),
-          point <- wake_points(truth, date) ++ night_points(child, truth, date),
+          point <-
+            wake_points(truth, date) ++
+              nap_points(truth, date) ++ night_points(child, truth, date),
           do: point
 
     summarize_opts =
@@ -121,6 +125,14 @@ defmodule Trygg.Reports.Backtest do
       for nap <- day.naps, not nap.running?, do: %{type: :wake, at: nap.end, date: date}
 
     morning ++ naps
+  end
+
+  # Just after each nap began, to predict when it ends.
+  defp nap_points(truth, date) do
+    for nap <- Map.fetch!(truth, date).naps,
+        not nap.running?,
+        nap.seconds > 60,
+        do: %{type: :nap, at: DateTime.add(nap.start, 60, :second), ends: nap.end, date: date}
   end
 
   # Shortly after the night began (once it counts as a night, not a nap), and
@@ -160,6 +172,7 @@ defmodule Trygg.Reports.Backtest do
 
     case point.type do
       :wake -> score_wake(prediction, sleeps, truth, point)
+      :nap -> score_wake_up(prediction, point.ends)
       :night -> score_night(prediction, truth, point)
     end
     |> Enum.map(&Map.put(&1, :at, point.at))
@@ -188,13 +201,17 @@ defmodule Trygg.Reports.Backtest do
 
   defp score_wake(_prediction, _sleeps, _truth, _point), do: []
 
-  defp score_night(%{state: :asleep, night: %{} = night}, truth, %{at: at, date: date}) do
+  defp score_night(%{state: :asleep, night: %{} = night} = prediction, truth, %{
+         at: at,
+         date: date
+       }) do
     day = Map.fetch!(truth, date)
 
+    waking = Enum.find(day.night_wakings, &(DateTime.compare(&1.start, at) == :gt))
+    morning_wake = Map.fetch!(truth, Date.add(date, 1)).morning_wake
+
     next_feed =
-      with %{} = feed <- night.next_feed,
-           %{start: actual} <-
-             Enum.find(day.night_wakings, &(DateTime.compare(&1.start, at) == :gt)) do
+      with %{} = feed <- night.next_feed, %{start: actual} <- waking do
         [error(:next_feed, feed.at, actual, feed[:range])]
       else
         _ -> []
@@ -202,16 +219,21 @@ defmodule Trygg.Reports.Backtest do
 
     morning =
       with %{at: predicted} = morning <- night.morning_wake,
-           %DateTime{} = actual <- Map.fetch!(truth, Date.add(date, 1)).morning_wake do
+           %DateTime{} = actual <- morning_wake do
         [error(:morning_wake, predicted, actual, morning[:range])]
       else
         _ -> []
       end
 
-    next_feed ++ morning
+    next_feed ++ morning ++ score_wake_up(prediction, (waking && waking.start) || morning_wake)
   end
 
   defp score_night(_prediction, _truth, _point), do: []
+
+  defp score_wake_up(%{wake_up: %{at: %DateTime{} = at} = wake_up}, %DateTime{} = actual),
+    do: [error(:wake_up, at, actual, wake_up[:range])]
+
+  defp score_wake_up(_prediction, _actual), do: []
 
   defp error(kind, predicted, actual, range) do
     %{

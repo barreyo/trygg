@@ -1601,6 +1601,48 @@ defmodule TryggWeb.DashboardLiveTest do
       assert has_element?(lv, "#glance-sleep", "Nap ·")
     end
 
+    test "while asleep the sleep card says how long it will likely be, with a range", %{
+      conn: conn,
+      scope: scope,
+      child: child
+    } do
+      {:ok, child} =
+        Families.update_child(scope, child, %{
+          birth_date: Date.add(Date.utc_today(), -60),
+          timezone: midday_timezone()
+        })
+
+      started = DateTime.add(DateTime.utc_now(:second), -20 * 60, :second)
+      {:ok, nap} = Log.start_timer(scope, child, :sleep, %{"started_at" => started})
+
+      {:ok, lv, _html} = live_loaded(conn, ~p"/c/#{child}")
+      assert has_element?(lv, "#glance-sleep .glance-next", "Likely sleeps ~1h (30m–2h)")
+      assert has_element?(lv, "#glance-sleep .glance-sub", "· wakes ~")
+
+      {:ok, _} = Log.stop_timer(scope, nap)
+      assert has_element?(lv, "#log-sleep")
+      refute has_element?(lv, "#glance-sleep .glance-next")
+    end
+
+    test "a sleep past anything usual says so instead of a time", %{
+      conn: conn,
+      scope: scope,
+      child: child
+    } do
+      {:ok, child} =
+        Families.update_child(scope, child, %{
+          birth_date: Date.add(Date.utc_today(), -60),
+          timezone: midday_timezone()
+        })
+
+      started = DateTime.add(DateTime.utc_now(:second), -150 * 60, :second)
+      {:ok, _} = Log.start_timer(scope, child, :sleep, %{"started_at" => started})
+
+      {:ok, lv, _html} = live_loaded(conn, ~p"/c/#{child}")
+      assert has_element?(lv, "#glance-sleep .glance-next", "Sleeping longer than usual")
+      refute has_element?(lv, "#glance-sleep .glance-sub", "wakes")
+    end
+
     # The rhythm dial is commented out of the Home screen for now (see
     # TryggWeb.DashboardLive's render/1) — re-enable these once it's back.
     @tag :skip

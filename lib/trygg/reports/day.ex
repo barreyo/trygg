@@ -49,7 +49,7 @@ defmodule Trygg.Reports.Day do
   @doc "Builds a `%Day{}` for `date` from `entries` (any mix of types)."
   def build(%Child{} = child, %Date{} = date, entries, %DateTime{} = now)
       when is_list(entries) do
-    now = DateTime.truncate(now, :second)
+    now = now |> DateTime.truncate(:second) |> count_just_started(entries)
     {from, to} = Child.day_bounds(child, date)
     day_seconds = max(DateTime.diff(to, from, :second), 1)
 
@@ -95,6 +95,18 @@ defmodule Trygg.Reports.Day do
       naps: naps,
       wake_windows: wake_windows
     }
+  end
+
+  # A sleep started this very second has no length yet, so it would be dropped
+  # and they'd count as awake. A second on, it is a sleep like any other.
+  defp count_just_started(now, entries) do
+    just_started? =
+      Enum.any?(entries, fn e ->
+        e.type == :sleep and is_nil(e.ended_at) and
+          DateTime.compare(DateTime.truncate(e.started_at, :second), now) == :eq
+      end)
+
+    if just_started?, do: DateTime.add(now, 1, :second), else: now
   end
 
   defp count_started(entries, type, from, to) do
