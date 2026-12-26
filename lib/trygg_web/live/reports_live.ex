@@ -314,7 +314,12 @@ defmodule TryggWeb.ReportsLive do
           <div class="space-y-6">
             <div id="todays-outlook" class="rounded-box border border-base-300 p-3">
               <h3 class="font-semibold text-sm mb-2">Today's outlook</h3>
-              <.outlook prediction={@insights.prediction} next_feed={@insights.feeding.next_feed} />
+              <.outlook
+                prediction={@insights.prediction}
+                next_feed={@insights.feeding.next_feed}
+                feed_size={@insights.feed_size}
+                unit_system={@unit_system}
+              />
             </div>
 
             <p :if={!@insights.ready?} id="trends-sparse" class="opacity-70 text-sm text-center py-2">
@@ -500,6 +505,8 @@ defmodule TryggWeb.ReportsLive do
 
   attr :prediction, :map, required: true
   attr :next_feed, :map, default: nil
+  attr :feed_size, :map, default: nil
+  attr :unit_system, :atom, required: true
 
   defp outlook(%{prediction: %{state: :asleep}} = assigns) do
     ~H"""
@@ -524,7 +531,7 @@ defmodule TryggWeb.ReportsLive do
       </li>
     </ul>
     <ul :if={@next_feed && !night_feed(@prediction)} class="text-sm mt-1">
-      <.next_feed_line next_feed={@next_feed} />
+      <.next_feed_line next_feed={@next_feed} feed_size={@feed_size} unit_system={@unit_system} />
     </ul>
     """
   end
@@ -574,7 +581,7 @@ defmodule TryggWeb.ReportsLive do
       }>
         <span class="opacity-70">Not enough sleep history to predict yet.</span>
       </li>
-      <.next_feed_line next_feed={@next_feed} />
+      <.next_feed_line next_feed={@next_feed} feed_size={@feed_size} unit_system={@unit_system} />
     </ul>
     <ul
       :if={@prediction.schedule != []}
@@ -593,6 +600,8 @@ defmodule TryggWeb.ReportsLive do
   defp night_wake(_prediction), do: nil
 
   attr :next_feed, :map, default: nil
+  attr :feed_size, :map, default: nil
+  attr :unit_system, :atom, required: true
 
   defp next_feed_line(%{next_feed: nil} = assigns), do: ~H""
 
@@ -606,13 +615,20 @@ defmodule TryggWeb.ReportsLive do
       <span :if={amount_note(@next_feed)} id="outlook-next-feed-amount" class="opacity-70">
         {"· " <> amount_note(@next_feed)}
       </span>
+      <span :if={@feed_size && @feed_size.next} id="outlook-next-feed-size" class="opacity-70">
+        {"· about " <> Units.format_approx_volume(@feed_size.next.ml, @unit_system)}
+      </span>
     </li>
     """
   end
 
   # Only worth saying when the amount moved the estimate by 5 minutes or more.
-  defp amount_note(%{amount: %{shift_seconds: s}}) when s >= 300, do: "bigger feed than usual"
-  defp amount_note(%{amount: %{shift_seconds: s}}) when s <= -300, do: "smaller feed than usual"
+  defp amount_note(%{amount: %{shift_seconds: s}}) when s >= 300,
+    do: "last feed was bigger than usual"
+
+  defp amount_note(%{amount: %{shift_seconds: s}}) when s <= -300,
+    do: "last feed was smaller than usual"
+
   defp amount_note(_next_feed), do: nil
 
   defp pressure_note(%{state: :past}), do: " · past their usual window"

@@ -12,6 +12,7 @@
 // Buttons opt in with data attributes:
 //   data-bump="5"                         add to the amount (negative to subtract)
 //   data-amount-reset                     set the amount to 0
+//   data-amount-set="120"                 set the amount to that number
 //   data-nudge-field="at" data-nudge-by="-15"
 //                                         set that time field to now + minutes
 //   data-note-text="Fussy"                put that text in the note field
@@ -55,6 +56,7 @@ const SheetControls = {
 
       if (btn.dataset.bump !== undefined) this.bump(Number(btn.dataset.bump))
       else if (btn.dataset.amountReset !== undefined) this.setAmount(0)
+      else if (btn.dataset.amountSet !== undefined) this.setAmount(Number(btn.dataset.amountSet))
       else if (btn.dataset.nudgeField) this.nudge(btn.dataset.nudgeField, Number(btn.dataset.nudgeBy))
       else if (btn.dataset.noteText !== undefined) this.setField("note", btn.dataset.noteText)
     }

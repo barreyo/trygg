@@ -18,6 +18,7 @@ defmodule Trygg.Reports do
   alias Trygg.Reports.Diapers
   alias Trygg.Reports.FallingAsleep
   alias Trygg.Reports.Feeding
+  alias Trygg.Reports.FeedSize
   alias Trygg.Reports.Insights
   alias Trygg.Reports.Nights
   alias Trygg.Reports.PredictionLedger
@@ -98,8 +99,13 @@ defmodule Trygg.Reports do
         unit_system: scope.user.unit_system
       )
 
+    # Reads two weeks back from now whatever `window` is; `entries` always covers it.
+    feed_size =
+      FeedSize.predict(child, entries, now, next_at: feeding.next_feed && feeding.next_feed.at)
+
     Map.merge(insights, %{
       feeding: feeding,
+      feed_size: feed_size,
       diapers: diapers,
       shifts: shifts,
       growth: growth,
@@ -134,8 +140,8 @@ defmodule Trygg.Reports do
 
   @doc """
   The slice of `summary/4` the Home screen needs: today's sleep prediction and
-  wake pressure, the "typical day" rhythm, the next-feed estimate, hydration
-  status and the alert list. Built from the last #{@outlook_window} days.
+  wake pressure, the "typical day" rhythm, the next-feed estimate and how big that
+  bottle is likely to be (`Trygg.Reports.FeedSize`), hydration status and the alert list. Built from the last #{@outlook_window} days.
   """
   def outlook(%Scope{} = scope, %Child{} = child, now \\ DateTime.utc_now()) do
     s = summary(scope, child, @outlook_window, now)
@@ -144,6 +150,7 @@ defmodule Trygg.Reports do
       prediction: s.prediction,
       rhythm: s.rhythm,
       next_feed: s.feeding.next_feed,
+      feed_size: s.feed_size,
       cluster: s.feeding.cluster,
       diapers: %{flags: s.diapers.flags, dry_seconds: s.diapers.dry_seconds},
       alerts: s.alerts

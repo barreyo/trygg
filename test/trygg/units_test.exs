@@ -14,6 +14,15 @@ defmodule Trygg.UnitsTest do
     end
   end
 
+  describe "format_approx_volume/2" do
+    test "rounds an estimate to 5 ml or half an ounce" do
+      assert Units.format_approx_volume(118.2, :metric) == "120 ml"
+      assert Units.format_approx_volume(112, :metric) == "110 ml"
+      assert Units.format_approx_volume(118.2, :imperial) == "4 oz"
+      assert Units.format_approx_volume(133, :imperial) == "4.5 oz"
+    end
+  end
+
   describe "weight" do
     test "metric display is kilograms, storage is grams" do
       assert Units.to_display(3200, :weight, :metric) == 3.2

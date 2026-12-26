@@ -1,10 +1,11 @@
 defmodule Mix.Tasks.Trygg.Backtest do
-  @shortdoc "Scores sleep predictions against a child's own history"
+  @shortdoc "Scores sleep and bottle predictions against a child's own history"
 
   @moduledoc """
   Replays a child's log through `Trygg.Reports.Backtest` and prints how far off
   the sleep predictions were — the current model next to the one before the
-  prediction refinements (`Insights.legacy_features/0`).
+  prediction refinements (`Insights.legacy_features/0`). It ends with the bottle
+  size predictor (`Trygg.Reports.FeedSize`) next to the child's usual bottle.
 
       mix trygg.backtest CHILD_ID                 # last 14 days
       mix trygg.backtest CHILD_ID --days 28
@@ -33,6 +34,7 @@ defmodule Mix.Tasks.Trygg.Backtest do
   alias Trygg.Log.Entry
   alias Trygg.Reports.Backtest
   alias Trygg.Reports.BacktestImport
+  alias Trygg.Reports.FeedSize
   alias Trygg.Reports.Insights
   alias Trygg.Repo
 
@@ -56,6 +58,27 @@ defmodule Mix.Tasks.Trygg.Backtest do
     for kind <- Backtest.kinds() do
       results = Backtest.compare(child, entries, variants, days: days)
       print(kind, results)
+    end
+
+    print_feed_size(child, entries)
+  end
+
+  # How big the next bottle is (`Trygg.Reports.FeedSize`), scored on the child's
+  # latest bottles whatever `--days` is.
+  defp print_feed_size(child, entries) do
+    latest = entries |> Enum.map(& &1.started_at) |> Enum.max(DateTime, fn -> nil end)
+
+    case latest && FeedSize.score(child, entries, latest) do
+      nil ->
+        Mix.shell().info("feed_size\n  not enough bottles to score\n")
+
+      s ->
+        Mix.shell().info(
+          "feed_size (MAE over the last #{s.n} bottles)\n" <>
+            "  #{pad("model", 16)}#{Float.round(s.model_ml, 1)} ml\n" <>
+            "  #{pad("usual bottle", 16)}#{Float.round(s.usual_ml, 1)} ml\n" <>
+            "  the app uses the #{if s.used?, do: "model", else: "usual bottle"}\n"
+        )
     end
   end
 

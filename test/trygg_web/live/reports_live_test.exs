@@ -355,6 +355,7 @@ defmodule TryggWeb.ReportsLiveTest do
       assert has_element?(lv, "#feeding-per-feed", "~")
       assert has_element?(lv, "#feeding-volume-baseline", "usual")
       assert has_element?(lv, "#outlook-next-feed")
+      assert has_element?(lv, "#outlook-next-feed-size", "about 90 ml")
       refute has_element?(lv, "#feeding-sparse")
     end
 

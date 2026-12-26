@@ -449,6 +449,40 @@ defmodule TryggWeb.DashboardLiveTest do
       assert [%{data: %{"amount_ml" => 120.0}}, _older] = Log.list_entries(scope, child)
     end
 
+    test "the feed card and bottle sheet say how big the next bottle is likely to be", %{
+      conn: conn,
+      scope: scope,
+      child: child
+    } do
+      Trygg.LogFixtures.feed_days(scope, child, 3, every_hours: 3, last_hours_ago: 2, ml: 118)
+
+      {:ok, lv, _html} = live_loaded(conn, ~p"/c/#{child}")
+      assert has_element?(lv, "#glance-feed", "about 120 ml")
+
+      lv |> element("button", "Log a bottle") |> render_click()
+      assert has_element?(lv, "#feed-size-hint[data-source=usual] #feed-size-amount", "120 ml")
+      assert has_element?(lv, ~s|#feed-size-use[data-amount-set="120"]:not([phx-click])|)
+      assert has_element?(lv, "#feed-size-day", "so far today")
+
+      # It is only offered: the amount still starts from the last bottle.
+      assert has_element?(lv, ~s|#bottle-amount[value="118"]|)
+    end
+
+    test "no bottle size hint while they've just eaten or with nothing to go on", %{
+      conn: conn,
+      scope: scope
+    } do
+      child = child_fixture(scope, %{birth_date: nil})
+      {:ok, lv, _html} = live_loaded(conn, ~p"/c/#{child}")
+      lv |> element("button", "Log a bottle") |> render_click()
+      refute has_element?(lv, "#feed-size-hint")
+
+      Trygg.LogFixtures.feed_days(scope, child, 3, every_hours: 3, last_hours_ago: 0.2)
+      {:ok, lv, _html} = live_loaded(conn, ~p"/c/#{child}")
+      lv |> element("button", "Log a bottle") |> render_click()
+      refute has_element?(lv, "#feed-size-hint")
+    end
+
     test "one tap starts a sleep timer; Stop asks for an end time and note", %{
       conn: conn,
       scope: scope,

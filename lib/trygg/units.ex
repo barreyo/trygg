@@ -88,6 +88,19 @@ defmodule Trygg.Units do
   end
 
   @doc """
+  A volume for an estimate, in display units and rounded to what a bottle can
+  be read to: the nearest 5 ml or half ounce.
+  """
+  @spec approx_volume(number, system) :: float
+  def approx_volume(ml, :metric) when is_number(ml), do: round(ml / 5) * 5.0
+  def approx_volume(ml, :imperial) when is_number(ml), do: round(ml / @ml_per_oz * 2) / 2
+
+  @doc "Formats an estimated volume, e.g. `\"120 ml\"` or `\"4.5 oz\"`. See `approx_volume/2`."
+  @spec format_approx_volume(number, system) :: String.t()
+  def format_approx_volume(ml, system),
+    do: "#{ml |> approx_volume(system) |> trim_float()} #{unit_label(:volume, system)}"
+
+  @doc """
   Converts a volume-per-kilogram-of-body-weight rate (e.g. a feeding intake
   guide, always stored as ml/kg) into the user's preferred `system`:
   millilitres per kilogram stay as-is, imperial becomes fluid ounces per
