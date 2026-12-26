@@ -1540,6 +1540,7 @@ defmodule TryggWeb.DashboardLive do
         unit_system={@unit_system}
         photo_upload={@uploads.photo}
         vitamin_d_prompt?={vitamin_d_prompt?(@current_child, @summary)}
+        feed_size={@outlook && @outlook.feed_size}
         tracked_types={@current_child.tracked_types}
         devices={@devices}
         timezone={@current_child.timezone}
@@ -1874,6 +1875,7 @@ defmodule TryggWeb.DashboardLive do
   attr :unit_system, :atom, required: true
   attr :photo_upload, :any, required: true
   attr :vitamin_d_prompt?, :boolean, default: false
+  attr :feed_size, :map, default: nil, doc: "a `Trygg.Reports.FeedSize` prediction"
   attr :tracked_types, :list, default: [:feeding, :diaper, :sleep]
   attr :devices, :list, default: [], doc: "the family's room sensors, for the Customize sheet"
   attr :timezone, :string, required: true
@@ -2053,6 +2055,12 @@ defmodule TryggWeb.DashboardLive do
             {@controls}
           >
             <.amount_stepper amount={@form.params["amount"]} unit_system={@unit_system} unit={@unit} />
+
+            <.feed_size_hint
+              :if={@feed_size && @feed_size.now}
+              feed_size={@feed_size}
+              unit_system={@unit_system}
+            />
 
             <select
               name="entry[bottle_contents]"
@@ -2281,6 +2289,81 @@ defmodule TryggWeb.DashboardLive do
     """
   end
 
+  attr :feed_size, :map, required: true
+  attr :unit_system, :atom, required: true
+
+  # What they'd likely take right now and why. A suggestion to tap, never
+  # filled in for them: a prefilled guess that gets saved unread would teach the
+  # predictor its own answer.
+  defp feed_size_hint(assigns) do
+    ~H"""
+    <div
+      id="feed-size-hint"
+      class="rounded-box bg-base-200 p-3 text-sm"
+      data-source={@feed_size.source}
+    >
+      <div class="flex items-center justify-between gap-3">
+        <p>
+          <span class="opacity-70">Likely around</span>
+          <span id="feed-size-amount" class="font-semibold tabular-nums">
+            {Units.format_approx_volume(@feed_size.now.ml, @unit_system)}
+          </span>
+          <span :if={@feed_size.now.range} class="opacity-70 tabular-nums">
+            ({feed_size_range(@feed_size.now.range, @unit_system)})
+          </span>
+        </p>
+        <.button
+          type="button"
+          variant="outline"
+          size="sm"
+          id="feed-size-use"
+          data-amount-set={trim(Units.approx_volume(@feed_size.now.ml, @unit_system))}
+        >
+          Use
+        </.button>
+      </div>
+      <p id="feed-size-why" class="mt-1 opacity-70">{feed_size_why(@feed_size)}</p>
+      <p :if={@feed_size.usual_day_ml} id="feed-size-day" class="opacity-70 tabular-nums">
+        {Units.format(@feed_size.today_ml, :volume, @unit_system)} so far today, usually about {Units.format_approx_volume(
+          @feed_size.usual_day_ml,
+          @unit_system
+        )} a day.
+      </p>
+      <p class="mt-1 text-xs opacity-70">A guess from the log. Their cues decide.</p>
+    </div>
+    """
+  end
+
+  defp feed_size_range({lo, hi}, units),
+    do: "#{trim(Units.approx_volume(lo, units))}–#{trim(Units.approx_volume(hi, units))}"
+
+  defp feed_size_why(%{source: :age_prior}),
+    do: "Typical for their age, until a few bottles are logged."
+
+  defp feed_size_why(%{source: :usual}), do: "Their usual bottle for this part of the day."
+
+  defp feed_size_why(%{now: %{reasons: []}}), do: "About their usual bottle."
+
+  defp feed_size_why(%{now: %{reasons: [%{ml: ml} | _] = reasons}}) do
+    lead = if ml > 0, do: "More than average", else: "Less than average"
+    "#{lead}: #{Enum.map_join(reasons, ", ", &feed_size_reason/1)}."
+  end
+
+  defp feed_size_reason(%{factor: :gap, direction: :high}),
+    do: "a longer gap than usual"
+
+  defp feed_size_reason(%{factor: :gap}), do: "a shorter gap than usual"
+  defp feed_size_reason(%{factor: :slept, direction: :high}), do: "more sleep than usual"
+  defp feed_size_reason(%{factor: :slept}), do: "less sleep than usual"
+  defp feed_size_reason(%{factor: :eaten, direction: :high}), do: "ate a lot over the last day"
+  defp feed_size_reason(%{factor: :eaten}), do: "ate little over the last day"
+  defp feed_size_reason(%{factor: :last, direction: :high}), do: "a big last bottle"
+  defp feed_size_reason(%{factor: :last}), do: "a small last bottle"
+  defp feed_size_reason(%{factor: :nursed, direction: :high}), do: "nursed since the last bottle"
+  defp feed_size_reason(%{factor: :nursed}), do: "little nursing since the last bottle"
+  defp feed_size_reason(%{factor: :night, direction: :high}), do: "a night feed"
+  defp feed_size_reason(%{factor: :night}), do: "a daytime feed"
+
   attr :form, :any, required: true
 
   defp note_field(assigns) do
@@ -2500,12 +2583,18 @@ defmodule TryggWeb.DashboardLive do
         "Last fed #{relative_time(feed_time(e))}"
 
       next = outlook.next_feed ->
-        "Next ~#{next.label} · #{due_label(next.in_seconds)}"
+        "Next ~#{next.label} · #{due_label(next.in_seconds)}" <>
+          feed_size_note(outlook.feed_size, units)
 
       true ->
         entry_title(e, units)
     end
   end
+
+  defp feed_size_note(%{next: %{ml: ml}}, units),
+    do: " · about #{Units.format_approx_volume(ml, units)}"
+
+  defp feed_size_note(_feed_size, _units), do: ""
 
   defp feed_status(nil, _outlook), do: nil
 
