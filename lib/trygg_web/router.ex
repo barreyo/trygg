@@ -57,6 +57,29 @@ defmodule TryggWeb.Router do
     plug TryggWeb.ApiAuth
   end
 
+  # Google Home's voice commands. Authenticated by the access token of a linked
+  # account (`TryggWeb.GoogleHomeAuth`), never a browser session.
+  pipeline :google_home do
+    plug TryggWeb.GoogleHomeAuth
+  end
+
+  # Approving the link is a form post that redirects to Google, which browsers
+  # block under `form-action 'self'`.
+  def allow_google_form_redirect(conn, _opts) do
+    csp =
+      String.replace(
+        @secure_browser_headers["content-security-policy"],
+        "form-action 'self'",
+        Enum.join(["form-action 'self'" | Trygg.GoogleHome.redirect_hosts()], " ")
+      )
+
+    Plug.Conn.put_resp_header(conn, "content-security-policy", csp)
+  end
+
+  pipeline :google_form_redirect do
+    plug :allow_google_form_redirect
+  end
+
   scope "/api/v1", TryggWeb.Api do
     pipe_through :api
 
@@ -73,6 +96,18 @@ defmodule TryggWeb.Router do
 
     get "/firmware/button", FirmwareController, :show
     get "/firmware/button/image", FirmwareController, :image
+  end
+
+  # Called by Google's servers, so no session or CSRF. The token endpoint checks
+  # Google's client secret itself: it is where access tokens come from.
+  scope "/google-home", TryggWeb do
+    post "/token", GoogleHomeController, :token
+  end
+
+  scope "/google-home", TryggWeb do
+    pipe_through :google_home
+
+    post "/fulfillment", GoogleHomeController, :fulfillment
   end
 
   # Oban Web dashboard. Open in dev (like LiveDashboard); in production it is
@@ -119,6 +154,16 @@ defmodule TryggWeb.Router do
     # Plain controller (not a LiveView): streams the Reports tab as a PDF.
     # Same session auth as the LiveViews; the child is membership-scoped.
     get "/c/:id/reports.pdf", ReportPdfController, :show
+  end
+
+  # Where Google sends a caregiver to link their account. Plain controller: it
+  # ends in a redirect to Google. `:require_authenticated_user` signs them in
+  # first and brings them back here.
+  scope "/google-home", TryggWeb do
+    pipe_through [:browser, :require_authenticated_user, :google_form_redirect]
+
+    get "/authorize", GoogleHomeController, :new
+    post "/authorize", GoogleHomeController, :create
   end
 
   scope "/", TryggWeb do

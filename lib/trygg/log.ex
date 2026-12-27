@@ -244,11 +244,13 @@ defmodule Trygg.Log do
 
   ## Writes -----------------------------------------------------------------
 
-  # Whom to credit for a new entry. A request on an API token is credited to the
-  # integration, not to the caregiver who issued the token: it wasn't them.
+  # Whom to credit for a new entry. A request on an API token or from a linked
+  # integration is credited to the integration, not to the caregiver who set it
+  # up: it wasn't them.
   defp author(%Scope{api_token: %Trygg.Families.ApiToken{name: name}}),
     do: [logged_by_id: nil, logged_via: name]
 
+  defp author(%Scope{via: name}) when is_binary(name), do: [logged_by_id: nil, logged_via: name]
   defp author(%Scope{user: user}), do: [logged_by_id: user.id]
 
   @doc "Returns an `%Ecto.Changeset{}` for an entry form."
@@ -267,6 +269,39 @@ defmodule Trygg.Log do
   started with `start_timer/4`.
   """
   def create_entry(%Scope{} = scope, %Child{} = child, type, attrs \\ %{}) do
+    scope
+    |> new_entry(child, type, attrs)
+    |> Repo.insert()
+    |> broadcast(child.id, :created)
+  end
+
+  @doc """
+  Like `create_entry/4`, but at most once per `client_id` (a UUID) for the
+  child: repeating it returns the entry from the first call, unchanged. For
+  callers that may deliver the same request again.
+  """
+  def create_entry_once(%Scope{} = scope, %Child{} = child, type, client_id, attrs) do
+    result =
+      scope
+      |> new_entry(child, type, attrs)
+      |> Ecto.Changeset.put_change(:client_id, client_id)
+      |> Repo.insert(
+        on_conflict: :nothing,
+        conflict_target:
+          {:unsafe_fragment, ~s<("child_id", "client_id") WHERE "client_id" IS NOT NULL>}
+      )
+
+    case result do
+      # Nothing was inserted, so the database assigned no id.
+      {:ok, %Entry{id: nil}} ->
+        {:ok, Repo.get_by!(Entry, child_id: child.id, client_id: client_id)}
+
+      result ->
+        broadcast(result, child.id, :created)
+    end
+  end
+
+  defp new_entry(scope, child, type, attrs) do
     role = Families.authorize!(scope, child, create_role(type))
 
     started_at = DateTime.utc_now() |> DateTime.truncate(:second)
@@ -287,8 +322,6 @@ defmodule Trygg.Log do
 
     struct!(Entry, [child_id: child.id] ++ author(scope))
     |> Entry.changeset(attrs)
-    |> Repo.insert()
-    |> broadcast(child.id, :created)
   end
 
   defp create_role(type) when type in [:feeding, :diaper], do: :simple

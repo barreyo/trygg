@@ -45,6 +45,11 @@ fly secrets set RESEND_API_KEY=re_xxx MAIL_FROM="Trygg <hello@trygg.app>"
 The wiring lives in `config/runtime.exs` (adapter + key) and `config/prod.exs`
 (the Req-based API client); `Trygg.Mailer.from_address/0` resolves `MAIL_FROM`.
 
+## Google Home
+
+Optional voice logging ("Start Astrid's sleep") through a Google speaker. Off until configured; see
+[docs/google-home.md](docs/google-home.md).
+
 ## Web Push notifications
 
 An installed (Add-to-Home-Screen) PWA gets an OS-level notification alongside

@@ -56,3 +56,8 @@ config :phoenix, :plug_init_mode, :runtime
 # Enable helpful, but potentially expensive runtime checks
 config :phoenix_live_view,
   enable_expensive_runtime_checks: true
+
+config :trygg, Trygg.GoogleHome,
+  client_id: "google-test-client",
+  client_secret: "google-test-secret",
+  project_id: "trygg-test"

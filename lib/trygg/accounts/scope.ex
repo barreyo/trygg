@@ -22,7 +22,11 @@ defmodule Trygg.Accounts.Scope do
   # `api_token` is set when the caller authenticated with an API token rather
   # than a browser session. `Trygg.Families` then confines the scope to the
   # token's family and role.
-  defstruct user: nil, child: nil, role: nil, api_token: nil
+  #
+  # `via` names the integration a linked account is being used through (see
+  # `Trygg.GoogleHome`): the user's own access, but what it logs is credited to
+  # the integration.
+  defstruct user: nil, child: nil, role: nil, api_token: nil, via: nil
 
   @doc """
   Creates a scope for the given user.
@@ -41,6 +45,14 @@ defmodule Trygg.Accounts.Scope do
   """
   def for_api_token(%User{} = user, %ApiToken{} = token) do
     %__MODULE__{user: user, api_token: token}
+  end
+
+  @doc """
+  Creates a scope for a request made through the integration called `name`,
+  acting as the `user` who linked their account to it.
+  """
+  def for_integration(%User{} = user, name) when is_binary(name) do
+    %__MODULE__{user: user, via: name}
   end
 
   @doc """
