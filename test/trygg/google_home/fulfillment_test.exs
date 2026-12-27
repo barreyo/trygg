@@ -40,6 +40,9 @@ defmodule Trygg.GoogleHome.FulfillmentTest do
   defp start_stop(scope, child, start?),
     do: execute(scope, "child-#{child.id}-sleep", "StartStop", %{"start" => start?})
 
+  defp diaper(scope, child, name, params \\ %{}, request_id \\ Ecto.UUID.generate()),
+    do: execute(scope, "child-#{child.id}-diaper-#{name}", "ActivateScene", params, request_id)
+
   defp query(scope, device_id) do
     payload = %{"devices" => [%{"id" => device_id}]}
 
@@ -47,9 +50,18 @@ defmodule Trygg.GoogleHome.FulfillmentTest do
   end
 
   describe "SYNC" do
-    test "offers a sleep and a bottle device per child", %{scope: scope} do
-      assert ["Astrid's bottle", "Astrid's sleep"] =
-               scope |> sync() |> Enum.map(& &1.name.name) |> Enum.sort()
+    test "offers sleep, a bottle and each kind of diaper per child", %{scope: scope} do
+      devices = sync(scope)
+
+      assert [
+               "Astrid's bottle",
+               "Astrid's mixed diaper",
+               "Astrid's poo diaper",
+               "Astrid's sleep",
+               "Astrid's wet diaper"
+             ] = devices |> Enum.map(& &1.name.name) |> Enum.sort()
+
+      assert devices |> Enum.uniq_by(& &1.id) |> length() == 5
     end
 
     test "leaves out what the child doesn't track", %{scope: scope, owner: owner, child: child} do
@@ -146,6 +158,38 @@ defmodule Trygg.GoogleHome.FulfillmentTest do
     end
   end
 
+  describe "diapers" do
+    test "logs each kind", %{scope: scope, owner: owner, child: child} do
+      for {name, kind} <- [{"wet", "pee"}, {"mixed", "mixed"}, {"poo", "poo"}] do
+        before = owner |> Log.list_entries(child) |> MapSet.new(& &1.id)
+        assert %{status: "SUCCESS"} = diaper(scope, child, name)
+
+        assert [%{type: :diaper, data: %{"kind" => ^kind}, logged_via: "Google Home"}] =
+                 owner |> Log.list_entries(child) |> Enum.reject(&(&1.id in before))
+      end
+
+      assert %{online: true, status: "SUCCESS"} = query(scope, "child-#{child.id}-diaper-wet")
+    end
+
+    test "logs a redelivered request once", %{scope: scope, owner: owner, child: child} do
+      assert %{status: "SUCCESS"} = diaper(scope, child, "wet", %{}, "same")
+      assert %{status: "SUCCESS"} = diaper(scope, child, "wet", %{}, "same")
+      assert [_] = Log.list_entries(owner, child)
+    end
+
+    test "can't be turned off, or be a kind we don't have", %{
+      scope: scope,
+      owner: owner,
+      child: child
+    } do
+      assert %{errorCode: "functionNotSupported"} =
+               diaper(scope, child, "wet", %{"deactivate" => true})
+
+      assert %{errorCode: "deviceNotFound"} = diaper(scope, child, "purple")
+      assert [] = Log.list_entries(owner, child)
+    end
+  end
+
   describe "access" do
     test "a simple member can log bottles and sleep" do
       %{member: member, child: child, owner_scope: owner} = shared_child_fixture(:simple)
@@ -163,6 +207,7 @@ defmodule Trygg.GoogleHome.FulfillmentTest do
 
       for scope <- [scope, Scope.for_integration(member, "Google Home")] do
         assert %{errorCode: "deviceNotFound"} = start_stop(scope, child, true)
+        assert %{errorCode: "deviceNotFound"} = diaper(scope, child, "wet")
         assert %{errorCode: "deviceNotFound"} = query(scope, "child-#{child.id}-sleep")
       end
 
