@@ -139,6 +139,13 @@ if config_env() == :prod do
       secret_access_key: System.get_env("AWS_SECRET_ACCESS_KEY")
   end
 
+  # Google Home voice commands. Optional: without all three the integration is
+  # off. See docs/google-home.md.
+  config :trygg, Trygg.GoogleHome,
+    client_id: System.get_env("GOOGLE_HOME_CLIENT_ID"),
+    client_secret: System.get_env("GOOGLE_HOME_CLIENT_SECRET"),
+    project_id: System.get_env("GOOGLE_HOME_PROJECT_ID")
+
   # ## Web Push (installed-PWA notifications)
   #
   # Delivers OS-level notifications to a home-screen-installed PWA alongside
