@@ -842,6 +842,8 @@ defmodule TryggWeb.DashboardLiveTest do
       # The test process stands in for another device: it isn't the LiveView.
       entry = entry_fixture(scope, child, type: :diaper)
 
+      # Wait for the page to handle the update before looking for its pulse.
+      render(lv)
       assert_push_event(lv, "remote-flash", %{targets: targets})
       assert targets == ["#glance-diaper .glance-card", "#entries-#{entry.id}"]
     end
@@ -852,6 +854,8 @@ defmodule TryggWeb.DashboardLiveTest do
 
       {:ok, _} = Log.delete_entry(scope, entry)
 
+      # Wait for the page to handle the update before looking for its pulse.
+      render(lv)
       assert_push_event(lv, "remote-flash", %{targets: ["#glance-feed .glance-card"]})
     end
 
