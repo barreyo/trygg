@@ -314,6 +314,8 @@ defmodule TryggWeb.TimelineLiveTest do
 
     entry = entry_fixture(scope, child, type: :feeding)
 
+    # Wait for the page to handle the update before looking for its pulse.
+    render(lv)
     assert_push_event(lv, "remote-flash", %{targets: ["#entries-" <> id]})
     assert id == to_string(entry.id)
   end

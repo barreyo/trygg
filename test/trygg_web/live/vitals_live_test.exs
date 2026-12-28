@@ -201,6 +201,8 @@ defmodule TryggWeb.VitalsLiveTest do
 
     m = measurement_fixture(scope, child, %{"weight_g" => 3100, "height_cm" => 49})
 
+    # Wait for the page to handle the update before looking for its pulse.
+    render(lv)
     assert_push_event(lv, "remote-flash", %{targets: targets})
     assert targets == ["#latest-weight > *", "#latest-height > *", "#measurement-#{m.id}"]
   end
