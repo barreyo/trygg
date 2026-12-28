@@ -163,9 +163,13 @@ defmodule TryggWeb.SkeletonComponents do
           <div class="flex h-5 items-center"><.bone class="h-3.5 w-1/4 rounded" /></div>
           <div class="flex h-[2.0625rem] items-center"><.bone class="h-7 w-3/5 rounded" /></div>
           <div class="flex h-[1.375rem] items-center"><.bone class="h-4 w-4/5 rounded" /></div>
+          <%!-- Sleep's "45m since last sleep" line, in place of a total for the day. --%>
+          <div :if={@type == :sleep} class="flex h-[1.375rem] items-center">
+            <.bone class="h-4 w-3/5 rounded" />
+          </div>
         </div>
       </div>
-      <div class="mt-1.5 flex items-center gap-3">
+      <div :if={@type != :sleep} class="mt-1.5 flex items-center gap-3">
         <.bone :if={@type != :breastfeeding} class="h-7 w-32 rounded-full" />
         <.bone class="h-3.5 w-24 rounded" />
       </div>

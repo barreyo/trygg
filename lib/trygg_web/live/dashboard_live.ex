@@ -915,7 +915,7 @@ defmodule TryggWeb.DashboardLive do
 
   defp today_devices(devices, pinned), do: Enum.filter(devices, &MapSet.member?(pinned, &1.id))
 
-  # The at-a-glance numbers (counts, "slept today", "Xm ago") plus the outlook
+  # The at-a-glance numbers (counts, "Xm ago") plus the outlook
   # (next nap / next feed / alerts). Recomputed on every minute tick so
   # time-derived figures advance without waiting for the next logged event.
   defp refresh_summary(%{assigns: %{loaded?: false}} = socket), do: load(socket)
@@ -1773,7 +1773,6 @@ defmodule TryggWeb.DashboardLive do
         gap={sleep_gap(@summary, @outlook)}
         next={sleep_length(@summary, @outlook)}
         status={sleep_status(@summary, @outlook)}
-        today={"#{format_duration(@summary.today.sleep_seconds)} slept today"}
       >
         <:actions :if={@can_write}>
           <%= if sleeping?(@summary) do %>
