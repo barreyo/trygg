@@ -3,13 +3,15 @@ defmodule Trygg.GoogleHome.Fulfillment do
   Answers Google's smart home intents for a linked account.
 
   Google Home has no way to hand us a free-form sentence, so each child appears
-  as up to two devices Google already knows how to talk about:
+  as a few devices Google already knows how to talk about:
 
     * "Astrid's sleep" can be started and stopped (`StartStop`), which runs the
       sleep timer
     * "Astrid's bottle" can dispense an amount (`Dispense`), which logs a bottle.
       "Milk" leaves the contents unset, since it doesn't say which; "formula"
       records formula
+    * "Astrid's wet diaper", "Astrid's mixed diaper" and "Astrid's poo diaper" are
+      scenes (`Scene`); activating one logs that diaper
 
   Only children the user can log for are offered, and only what the child tracks.
   The list is worked out again on every request, so a change of role takes
@@ -23,9 +25,13 @@ defmodule Trygg.GoogleHome.Fulfillment do
 
   @start_stop "action.devices.commands.StartStop"
   @dispense "action.devices.commands.Dispense"
+  @activate_scene "action.devices.commands.ActivateScene"
 
   # Google's name for each thing a bottle can hold => our `bottle_contents`.
   @items %{"milk" => nil, "formula" => "formula"}
+
+  # What people call each diaper => our diaper `kind`.
+  @diapers %{"wet" => "pee", "mixed" => "mixed", "poo" => "poo"}
 
   # Google makes us declare a default amount for "dispense milk" with no number.
   # We'd rather log nothing than a made-up amount, so it is below the minimum
@@ -81,27 +87,49 @@ defmodule Trygg.GoogleHome.Fulfillment do
   defp devices(scope) do
     for child <- Families.list_children(scope),
         child.role != :viewer,
-        {kind, type} <- [sleep: :sleep, bottle: :feeding],
+        {kind, type} <- kinds(),
         Child.tracks?(child, type),
         do: {kind, child}
   end
 
+  # Every kind of device, with the entry type it logs.
+  defp kinds do
+    [sleep: :sleep, bottle: :feeding] ++
+      for(name <- Map.keys(@diapers), do: {{:diaper, name}, :diaper})
+  end
+
   defp devices_by_id(scope), do: Map.new(devices(scope), &{device_id(&1), &1})
 
+  defp device_id({{:diaper, name}, child}), do: "child-#{child.id}-diaper-#{name}"
   defp device_id({kind, child}), do: "child-#{child.id}-#{kind}"
 
   defp describe(kind, child) do
     Map.merge(
       %{
         id: device_id({kind, child}),
-        name: %{name: "#{child.name}'s #{kind}", nicknames: ["#{child.name} #{kind}"]},
+        name: name(kind, child),
         # Google asks (QUERY) when it wants to know; we don't push changes.
         willReportState: false,
-        deviceInfo: %{manufacturer: "Trygg", model: to_string(kind)}
+        deviceInfo: %{manufacturer: "Trygg", model: model(kind)}
       },
       capabilities(kind)
     )
   end
+
+  # The nickname is the sentence people actually want to say, in case Google
+  # matches it without "activate" in front.
+  defp name({:diaper, name}, child) do
+    %{
+      name: "#{child.name}'s #{name} diaper",
+      nicknames: ["#{child.name} #{name} diaper", "Record a #{name} diaper for #{child.name}"]
+    }
+  end
+
+  defp name(kind, child),
+    do: %{name: "#{child.name}'s #{kind}", nicknames: ["#{child.name} #{kind}"]}
+
+  defp model({:diaper, _name}), do: "diaper"
+  defp model(kind), do: to_string(kind)
 
   # Deliberately no `OnOff`: "turn everything off" must not end a sleep.
   defp capabilities(:sleep) do
@@ -130,6 +158,15 @@ defmodule Trygg.GoogleHome.Fulfillment do
     }
   end
 
+  defp capabilities({:diaper, _name}) do
+    %{
+      type: "action.devices.types.SCENE",
+      traits: ["action.devices.traits.Scene"],
+      # A logged diaper is undone in Trygg, not by voice.
+      attributes: %{sceneReversible: false}
+    }
+  end
+
   defp state(scope, :sleep, child),
     do: %{online: true, isRunning: running_sleep(scope, child) != nil}
 
@@ -140,6 +177,9 @@ defmodule Trygg.GoogleHome.Fulfillment do
         for(name <- Map.keys(@items), do: %{itemName: name, isCurrentlyDispensing: false})
     }
   end
+
+  # A scene has no state of its own.
+  defp state(_scope, {:diaper, _name}, _child), do: %{online: true}
 
   defp running_sleep(scope, child),
     do: scope |> Log.running_timers(child) |> Enum.find(&(&1.type == :sleep))
@@ -193,6 +233,17 @@ defmodule Trygg.GoogleHome.Fulfillment do
 
   defp execute(_scope, {:bottle, @dispense}, _child, _params, _key),
     do: {:error, "genericDispenseNotSupported"}
+
+  defp execute(_scope, {{:diaper, _}, @activate_scene}, _child, %{"deactivate" => true}, _key),
+    do: {:error, "functionNotSupported"}
+
+  defp execute(scope, {{:diaper, name}, @activate_scene}, child, _params, key) do
+    data = %{"kind" => Map.fetch!(@diapers, name)}
+
+    scope
+    |> Log.create_entry_once(child, :diaper, entry_uuid(key), %{"data" => data})
+    |> logged()
+  end
 
   defp execute(_scope, _command, _child, _params, _key), do: {:error, "functionNotSupported"}
 
