@@ -1770,6 +1770,7 @@ defmodule TryggWeb.DashboardLive do
         tone={sleep_tone(@summary, @outlook)}
         value={sleep_value(@summary, @outlook)}
         sub={sleep_sub(@summary, @outlook, @current_child)}
+        gap={sleep_gap(@summary, @outlook)}
         next={sleep_length(@summary, @outlook)}
         status={sleep_status(@summary, @outlook)}
         today={"#{format_duration(@summary.today.sleep_seconds)} slept today"}
@@ -2687,7 +2688,7 @@ defmodule TryggWeb.DashboardLive do
   # Sleep card. The label carries the state ("Asleep" / "Awake") so the value
   # can be a plain duration instead of an ambiguous "1h 41m ago". Once a next
   # nap can be predicted, that becomes the primary `value` (mirroring the
-  # feed card) and the awake duration moves down to `sub`.
+  # feed card) and the awake duration moves down to a line of its own.
   defp sleeping?(summary), do: not is_nil(Log.running(summary, :sleep))
 
   defp woke_at(%{last_sleep: %Entry{ended_at: %DateTime{} = at}}), do: at
@@ -2726,13 +2727,7 @@ defmodule TryggWeb.DashboardLive do
         "since #{Child.local_clock(child, e.started_at)}" <> wake_note(outlook)
 
       nap = awake_next_nap(outlook) ->
-        case woke_at(summary) do
-          %DateTime{} = woke ->
-            "~#{nap.label} · awake #{format_duration(DateTime.diff(now(), woke, :second))}"
-
-          nil ->
-            "~#{nap.label}"
-        end
+        "~#{nap.label}"
 
       pressure = wake_pressure(outlook) ->
         "usually up #{format_duration(pressure.typical_seconds)}" <>
@@ -2745,6 +2740,32 @@ defmodule TryggWeb.DashboardLive do
         "no sleep logged yet"
     end
   end
+
+  # How long since the previous sleep: up to now while they're awake, or up to
+  # when they fell asleep during one. Nothing when the card's value already says
+  # it (awake with no nap to predict).
+  defp sleep_gap(summary, outlook) do
+    cond do
+      e = Log.running(summary, :sleep) ->
+        awake_before(e, summary.previous_sleep)
+
+      woke = awake_next_nap(outlook) && woke_at(summary) ->
+        "#{format_duration(DateTime.diff(now(), woke, :second))} since last sleep"
+
+      true ->
+        nil
+    end
+  end
+
+  # A gap of a day or more is a hole in the log, not time spent awake.
+  defp awake_before(%Entry{started_at: started}, %Entry{ended_at: %DateTime{} = woke}) do
+    case DateTime.diff(started, woke, :second) do
+      gap when gap >= 60 and gap < 86_400 -> "Awake #{format_duration(gap)} before this"
+      _ -> nil
+    end
+  end
+
+  defp awake_before(_running, nil), do: nil
 
   defp sleep_status(summary, outlook) do
     if sleeping?(summary) do

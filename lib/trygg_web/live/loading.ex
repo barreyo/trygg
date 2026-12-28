@@ -26,6 +26,8 @@ defmodule TryggWeb.Loading do
   import Phoenix.Component, only: [assign: 2]
   import Phoenix.LiveView, only: [connected?: 1, get_connect_params: 1]
 
+  alias Trygg.TimeFormat
+
   require Logger
 
   @doc """
@@ -46,9 +48,16 @@ defmodule TryggWeb.Loading do
     if socket.assigns.load_inline? do
       socket |> apply_fun.(fetch.()) |> loaded()
     else
+      # The caregiver's time format lives in the process dictionary, which the
+      # task doesn't share, so it's handed over for the labels `fetch` builds.
+      time_format = TimeFormat.get()
+
       socket
       |> assign(load_failed?: false)
-      |> Phoenix.LiveView.start_async(:load, fetch)
+      |> Phoenix.LiveView.start_async(:load, fn ->
+        TimeFormat.put(time_format)
+        fetch.()
+      end)
     end
   end
 

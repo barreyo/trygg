@@ -117,6 +117,10 @@ defmodule TryggWeb.LogComponents do
   attr :value, :string, required: true
   attr :sub, :string, default: nil, doc: "neutral supporting line, e.g. \"Next ≈ 14:10\""
 
+  attr :gap, :string,
+    default: nil,
+    doc: "time since the previous one, on its own line, e.g. \"38m since last sleep\""
+
   attr :next, :string,
     default: nil,
     doc: "what comes next, on a full-width line of its own (when they'll likely wake)"
@@ -176,6 +180,12 @@ defmodule TryggWeb.LogComponents do
           </div>
           <div :if={@sub} class="glance-sub text-base leading-snug opacity-80 break-words">
             {@sub}
+          </div>
+          <div
+            :if={@gap}
+            class="glance-sub glance-gap text-base font-semibold leading-snug tabular-nums break-words"
+          >
+            {@gap}
           </div>
         </div>
       </div>
@@ -303,17 +313,17 @@ defmodule TryggWeb.LogComponents do
           <div class="text-sm font-semibold tabular-nums opacity-90 whitespace-nowrap">
             {if @show_date,
               do: stamp(@entry.started_at, @tz),
-              else: clock(@entry.started_at, @tz)}
+              else: time_span(@entry, @tz)}
           </div>
           <div
             :if={Entry.logged_by_integration?(@entry)}
-            class="mt-0.5 flex items-center justify-end gap-1 text-xs opacity-70 truncate max-w-24"
+            class="mt-0.5 ml-auto flex items-center justify-end gap-1 text-xs opacity-70 truncate max-w-24"
             title={"Logged by an integration: #{@entry.logged_via}"}
             data-logged-by="integration"
           >
             <.icon name="hero-bolt" class="size-3 shrink-0" /> Other
           </div>
-          <div :if={@entry.logged_by} class="mt-0.5 text-xs opacity-70 truncate max-w-24">
+          <div :if={@entry.logged_by} class="mt-0.5 ml-auto text-xs opacity-70 truncate max-w-24">
             {User.capitalize_name(@entry.logged_by.first_name)}
           </div>
         </div>
@@ -426,6 +436,16 @@ defmodule TryggWeb.LogComponents do
   def clock(%DateTime{} = dt, tz \\ "Etc/UTC") do
     dt |> DateTime.shift_zone!(tz) |> TimeFormat.clock()
   end
+
+  # When an entry happened. A finished sleep gives both ends ("13:05–14:17"), so
+  # the time column alone says how long it was; everything else is one clock.
+  defp time_span(%Entry{type: :sleep, ended_at: %DateTime{}} = e, tz) do
+    if short_duration(e),
+      do: "#{clock(e.started_at, tz)}–#{clock(e.ended_at, tz)}",
+      else: clock(e.started_at, tz)
+  end
+
+  defp time_span(%Entry{started_at: at}, tz), do: clock(at, tz)
 
   @doc "A `Mon 1 Sep · 14:30` stamp for a UTC datetime, in the given IANA time zone."
   def stamp(%DateTime{} = dt, tz \\ "Etc/UTC") do

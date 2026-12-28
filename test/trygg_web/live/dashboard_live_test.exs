@@ -1599,6 +1599,85 @@ defmodule TryggWeb.DashboardLiveTest do
 
       {:ok, lv, _html} = live_loaded(conn, ~p"/c/#{child}")
       assert has_element?(lv, "#glance-sleep", "Nap ·")
+      assert has_element?(lv, "#glance-sleep .glance-gap", "20m since last sleep")
+    end
+
+    test "estimates from the first load follow the caregiver's 12-hour choice", %{
+      conn: conn,
+      scope: scope,
+      child: child
+    } do
+      {:ok, _} = Trygg.Accounts.update_user_settings(scope.user, %{time_format: :h12})
+
+      {:ok, child} =
+        Families.update_child(scope, child, %{
+          birth_date: Date.add(Date.utc_today(), -60),
+          timezone: midday_timezone()
+        })
+
+      started = DateTime.add(DateTime.utc_now(:second), -20, :minute)
+      {:ok, _} = Log.start_timer(scope, child, :sleep, %{"started_at" => started})
+
+      {:ok, lv, _html} = live_loaded(conn, ~p"/c/#{child}")
+      assert has_element?(lv, "#glance-sleep .glance-sub", ~r/wakes ~\d+:\d\d [AP]M/)
+    end
+
+    test "while asleep the sleep card says how long they were awake before", %{
+      conn: conn,
+      scope: scope,
+      child: child
+    } do
+      now = DateTime.utc_now(:second)
+
+      entry_fixture(scope, child, %{
+        :type => :sleep,
+        "started_at" => DateTime.add(now, -240, :minute),
+        "ended_at" => DateTime.add(now, -150, :minute)
+      })
+
+      started = DateTime.add(now, -20, :minute)
+      {:ok, _} = Log.start_timer(scope, child, :sleep, %{"started_at" => started})
+
+      {:ok, lv, _html} = live_loaded(conn, ~p"/c/#{child}")
+      assert has_element?(lv, "#glance-sleep .glance-gap", "Awake 2h 10m before this")
+    end
+
+    test "no awake time before the first sleep, or across a hole in the log", %{
+      conn: conn,
+      scope: scope,
+      child: child
+    } do
+      now = DateTime.utc_now(:second)
+      {:ok, _} = Log.start_timer(scope, child, :sleep)
+
+      {:ok, lv, _html} = live_loaded(conn, ~p"/c/#{child}")
+      refute has_element?(lv, "#glance-sleep .glance-gap")
+
+      entry_fixture(scope, child, %{
+        :type => :sleep,
+        "started_at" => DateTime.add(now, -50, :hour),
+        "ended_at" => DateTime.add(now, -49, :hour)
+      })
+
+      {:ok, lv, _html} = live_loaded(conn, ~p"/c/#{child}")
+      refute has_element?(lv, "#glance-sleep .glance-gap")
+    end
+
+    test "a sleep in the recent list shows when it started and ended", %{
+      conn: conn,
+      scope: scope,
+      child: child
+    } do
+      sleep =
+        entry_fixture(scope, child, %{
+          :type => :sleep,
+          "started_at" => ~U[2026-01-05 13:05:00Z],
+          "ended_at" => ~U[2026-01-05 14:17:00Z]
+        })
+
+      {:ok, lv, _html} = live_loaded(conn, ~p"/c/#{child}")
+      assert has_element?(lv, "#entries-#{sleep.id}", "Slept 1h 12m")
+      assert has_element?(lv, "#entries-#{sleep.id}", "13:05–14:17")
     end
 
     test "while asleep the sleep card says how long it will likely be, with a range", %{

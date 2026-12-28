@@ -98,10 +98,13 @@ defmodule Trygg.Log do
 
   @doc """
   A snapshot for the dashboard: the latest entry of each tracked type (plus the
-  latest poo, since the latest diaper is often a pee), any running timers, and today's counts (in the child's local day).
+  latest poo, since the latest diaper is often a pee), any running timers, the
+  sleep before the running one (`previous_sleep`, `nil` while awake), and today's
+  counts (in the child's local day).
   """
   def summary(%Scope{} = scope, %Child{} = child) do
     Families.authorize!(scope, child, :viewer)
+    running = running_timers(scope, child)
     {day_start, day_end} = Child.day_bounds(child)
     diaper_kinds = diaper_kinds_between(child, day_start, day_end)
 
@@ -114,7 +117,8 @@ defmodule Trygg.Log do
       last_poo: last_poo(child),
       last_sleep: last_of_type(child, :sleep),
       last_breastfeeding: last_breastfeeding,
-      running: running_timers(scope, child),
+      running: running,
+      previous_sleep: previous_sleep(child, running(%{running: running}, :sleep)),
       vitamin_d_given_today?: vitamin_d_given?(child, Child.local_today(child)),
       today: %{
         feedings: count_between(child, :feeding, day_start, day_end),
@@ -179,6 +183,18 @@ defmodule Trygg.Log do
     |> order_by(desc: :started_at, desc: :id)
     |> limit(1)
     |> preload(:logged_by)
+    |> Repo.one()
+  end
+
+  # The last finished sleep that began before `running` did.
+  defp previous_sleep(_child, nil), do: nil
+
+  defp previous_sleep(child, %Entry{} = running) do
+    Entry
+    |> where([e], e.child_id == ^child.id and e.type == :sleep and not is_nil(e.ended_at))
+    |> where([e], e.started_at < ^running.started_at)
+    |> order_by(desc: :started_at, desc: :id)
+    |> limit(1)
     |> Repo.one()
   end
 
