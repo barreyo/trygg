@@ -661,6 +661,27 @@ defmodule Trygg.LogTest do
       assert id == session.id
     end
 
+    test "previous_sleep is the finished sleep before the running one", %{
+      scope: scope,
+      child: child
+    } do
+      now = DateTime.utc_now(:second)
+
+      [_older, previous] =
+        for hours <- [9, 4] do
+          entry_fixture(scope, child, %{
+            :type => :sleep,
+            "started_at" => DateTime.add(now, -hours, :hour),
+            "ended_at" => DateTime.add(now, -hours + 1, :hour)
+          })
+        end
+
+      assert Log.summary(scope, child).previous_sleep == nil
+
+      {:ok, _} = Log.start_timer(scope, child, :sleep)
+      assert Log.summary(scope, child).previous_sleep.id == previous.id
+    end
+
     test "counts today's events and total sleep in the child's day", %{scope: scope, child: child} do
       {:ok, child} =
         Families.update_tracked_types(scope, child, [:feeding, :diaper, :sleep, :breastfeeding])
