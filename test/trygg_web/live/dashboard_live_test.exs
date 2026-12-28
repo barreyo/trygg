@@ -1484,7 +1484,7 @@ defmodule TryggWeb.DashboardLiveTest do
       refute has_element?(lv, "#glance-sleep .glance-snooze")
     end
 
-    test "today's totals show inside the glance cards, not a separate row", %{
+    test "today's feed and diaper totals show inside their glance cards", %{
       conn: conn,
       scope: scope,
       child: child
@@ -1499,7 +1499,7 @@ defmodule TryggWeb.DashboardLiveTest do
       assert has_element?(lv, "#glance-diaper", "2 diapers")
       assert has_element?(lv, "#glance-diaper", "💧 1")
       assert has_element?(lv, "#glance-diaper", "💩 1")
-      assert has_element?(lv, "#glance-sleep", "slept today")
+      refute has_element?(lv, "#glance-sleep", "today")
     end
 
     test "regular bottles produce a next-feed estimate on the feed card", %{
