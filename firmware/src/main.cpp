@@ -2,9 +2,10 @@
 //
 //   A = PEE   B = POO   C = MIXED   (with the board upright)
 //
-// Shows the child's name on top and the emoji above each button. SCREEN_ROTATION picks how the board
-// is mounted, with each emoji staying over its own button: upside down the buttons are above the
-// screen and the order flips, on its side they are a column down one edge.
+// Shows the child's name on top and the emoji above each button. Holding A and C together turns the
+// screen a quarter turn (saved across restarts) to match how the board is mounted, with each emoji
+// staying over its own button: upside down the buttons are above the screen and the order flips, on
+// its side they are a column down one edge.
 //
 // Meant to run from mains power: WiFi stays connected. A press is acknowledged on the
 // spot (green screen + chime) and put on a queue. A background task POSTs the queued
@@ -129,8 +130,10 @@ const unsigned long UPDATE_RETRY_MS = 15UL * 60UL * 1000UL;
 const unsigned long UPDATE_QUIET_MS = 60UL * 1000UL;
 
 // How the board is mounted, as seen by whoever is reading it: 0 = buttons below the screen, 1 = buttons
-// on the right, 2 = above, 3 = on the left. The Basic has no accelerometer, so this is fixed at build
-// time. M5GFX counts from the panel's own landscape, which is its rotation 1.
+// on the right, 2 = above, 3 = on the left. The Basic has no accelerometer, so it is set by hand: holding
+// A and C together turns the screen a quarter turn, and the choice is saved to flash. This is only the
+// starting point before anything has been saved. M5GFX counts from the panel's own landscape, which is
+// its rotation 1.
 const int SCREEN_ROTATION = 0;
 
 // Screen brightness (0-255): dim at night so it doesn't light up the nursery.
@@ -288,6 +291,29 @@ Layout lay = layoutFor(0);
 // The action under a physical button (0 = A .. 2 = C) with the board held as it is now, and back.
 // Held with the buttons on the right or above, A is the last one in reading order, so it mixes.
 int actionFor(int button) { return lay.flipped ? 2 - button : button; }
+
+// Points the panel and the layout at `rotation` (see SCREEN_ROTATION). The caller redraws.
+void applyRotation(int rotation) {
+  rotation &= 3;
+  M5.Display.setRotation((rotation + 1) & 3);  // our 0 is the Basic panel's default, M5GFX's 1
+  lay = layoutFor(rotation);
+}
+
+// The orientation last picked on the device, else SCREEN_ROTATION.
+int savedRotation() {
+  Preferences prefs;
+  prefs.begin("trygg", true);
+  int r = prefs.getInt("rot", SCREEN_ROTATION);
+  prefs.end();
+  return r & 3;
+}
+
+void saveRotation() {
+  Preferences prefs;
+  prefs.begin("trygg", false);
+  prefs.putInt("rot", lay.rotation);
+  prefs.end();
+}
 
 // ---- drawing ---------------------------------------------------------------
 
@@ -1423,6 +1449,36 @@ void dismissLogged() {
   updateIdleBanner();
 }
 
+// Turns the screen a quarter turn (for a board mounted another way up) and remembers it. The layout
+// follows, so each emoji still sits next to its own button.
+void rotateScreen() {
+  applyRotation(lay.rotation + 1);
+  saveRotation();
+  drawAll();
+  beep(1200, 60);
+}
+
+// Two buttons down at once are never a tap or a single hold: none of them logs or switches child when
+// let go. Holding the two outer ones (A and C, the ends of the row whichever way up the board is) for
+// HOLD_MS turns the screen, once per hold.
+void handleCombo() {
+  static bool fired = false;
+  int down = 0;
+  for (int i = 0; i < 3; i++) down += btn(i).isPressed();
+  if (down >= 2) {
+    for (int i = 0; i < 3; i++) {
+      if (btn(i).isPressed()) consumed[i] = true;
+    }
+  }
+  if (!M5.BtnA.isPressed() || !M5.BtnC.isPressed()) {
+    fired = false;
+    return;
+  }
+  if (fired || !M5.BtnA.pressedFor(HOLD_MS) || !M5.BtnC.pressedFor(HOLD_MS)) return;
+  fired = true;
+  rotateScreen();
+}
+
 // Picks up what the sync task has to say: a fresh children list, or a failure the
 // user should know about (a rejected entry, a bad token).
 void showSyncResults() {
@@ -1459,8 +1515,7 @@ void setup() {
   WiFi.setAutoReconnect(true);
   device_id = WiFi.macAddress();
   xTaskCreatePinnedToCore(syncTask, "sync", 24576, nullptr, 1, &sync_task, 0);  // TLS + the updater need room
-  M5.Display.setRotation((SCREEN_ROTATION + 1) & 3);  // our 0 is the Basic panel's default, M5GFX's 1
-  lay = layoutFor(SCREEN_ROTATION);
+  applyRotation(savedRotation());
   drawAll();
   kickSync(true);  // the first children fetch
 }
@@ -1522,11 +1577,15 @@ void loop() {
   }
 
   // A tap logs when the button is let go (so a hold can be told apart); a hold of
-  // HOLD_MS acts at once, and its release is swallowed.
+  // HOLD_MS acts at once, and its release is swallowed. Buttons pressed together are a
+  // combo instead (handleCombo), which swallows them all.
+  for (int i = 0; i < 3; i++) {
+    if (btn(i).wasPressed()) consumed[i] = false;
+  }
+  handleCombo();
   for (int i = 0; i < 3; i++) {
     auto& b = btn(i);
     int a = actionFor(i);  // what this button is, as the screen shows it
-    if (b.wasPressed()) consumed[i] = false;
     if (!consumed[i] && b.isPressed() && b.pressedFor(HOLD_MS)) {
       consumed[i] = true;
       if (a == 1) openList();

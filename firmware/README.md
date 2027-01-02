@@ -12,11 +12,17 @@ while it's up, so a fumbled double tap can't log twice.
 
 ## Orientation
 
-The board is mounted one way, set by `SCREEN_ROTATION` at the top of `src/main.cpp` (the Basic has no
-accelerometer, so it can't tell which way up it is held). The emoji always sit right next to the button
-they belong to, so what you see is what the button under it does:
+The Basic has no accelerometer, so it can't tell which way up it is held: you tell it. **Hold A and C
+(the two outer buttons) together for about a second** and the screen turns a quarter turn, with a short
+beep; do it again until it reads the right way up (four times brings it back to where it started). The
+choice is saved to flash, so it survives a restart, a power cut and an over-the-air update.
+`SCREEN_ROTATION` at the top of `src/main.cpp` is only where a freshly flashed board starts. While two
+buttons are down at once none of them logs anything or switches child.
 
-| `SCREEN_ROTATION`                      | Buttons are | Left→right / top→bottom as you read it |
+The emoji always sit right next to the button they belong to, so what you see is what the button
+under it does:
+
+| Rotation                               | Buttons are | Left→right / top→bottom as you read it |
 | -------------------------------------- | ----------- | -------------------------------------- |
 | 0 upright (default)                    | below       | A = 💧 PEE, B = 💩 POO, C = 💧💩 MIXED |
 | 2 upside down                          | above       | C = PEE, B = POO, A = MIXED            |
