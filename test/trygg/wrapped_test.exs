@@ -267,16 +267,19 @@ defmodule Trygg.WrappedTest do
     end
   end
 
+  # The day after the reports below are announced, inside the card's window: the wall clock moves on.
+  @card_now ~U[2026-12-15 12:00:00Z]
+
   describe "home_card/3 and dismiss/3" do
     test "shows the announced recap until the caregiver dismisses it" do
       %{scope: scope, child: child} = setup_child()
       [_, _, three] = Wrapped.ensure_reports(child, ~U[2026-12-14 15:00:00Z])
 
-      assert %Report{id: id} = Wrapped.home_card(scope, child)
+      assert %Report{id: id} = Wrapped.home_card(scope, child, @card_now)
       assert id == three.id
 
       :ok = Wrapped.dismiss(scope, child, three)
-      assert Wrapped.home_card(scope, child) == nil
+      assert Wrapped.home_card(scope, child, @card_now) == nil
     end
 
     test "dismissing is personal to the caregiver" do
@@ -286,13 +289,13 @@ defmodule Trygg.WrappedTest do
       :ok = Wrapped.dismiss(scope, child, three)
 
       member_scope = Trygg.AccountsFixtures.user_scope_fixture(member)
-      assert %Report{} = Wrapped.home_card(member_scope, child)
+      assert %Report{} = Wrapped.home_card(member_scope, child, @card_now)
     end
 
     test "never shows backfilled history, and stops after two weeks" do
       %{scope: scope, child: child} = setup_child()
       Wrapped.ensure_reports(child, ~U[2026-12-22 15:00:00Z])
-      assert Wrapped.home_card(scope, child) == nil
+      assert Wrapped.home_card(scope, child, @card_now) == nil
 
       Repo.delete_all(Report)
       Wrapped.ensure_reports(child, ~U[2026-12-14 15:00:00Z])
